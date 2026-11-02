@@ -2,7 +2,7 @@
 """
 BTC Spot Intelligence Hub - Token-Efficient CLI for Hermes Agent
 Allows Hermes (using Gemini Flash, Claude, etc.) to:
-- Get ~400-token full market briefs (Multi-TF, Coinbase Premium, Orderbook, On-chain, Active Rules)
+- Get ~400-token full market briefs (Multi-TF, Hashrate/Ribbons, Coinbase Premium, OI Delta, Macro, Orderbook, On-chain, Active Rules)
 - Generate Intraday and Swing signals
 - Manage Paper & Live Spot trades
 - Evaluate live performance in real-time with Active Position Guardian
@@ -46,6 +46,7 @@ def cmd_brief(args):
     perps = market["perps"]
     ob = market["orderbook"]
     onchain = market["onchain"]
+    macro = market["macro"]
     news = market["news"]
 
     # 250 candles to ensure accurate EMA 20, 50, and 200 calculations
@@ -56,7 +57,12 @@ def cmd_brief(args):
         "1d": analyze_timeframe(get_klines("1d", 250)),
         "1w": analyze_timeframe(get_klines("1w", 250)),
     }
-    levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
+    levels = get_key_structural_levels(
+        get_klines("1d", 10),
+        get_klines("1w", 10),
+        get_klines("1h", 120),
+        spot["price"]
+    )
     intra_score, swing_score, score_details = compute_confluence_scores(tf_data, market)
 
     snapshot_payload = {
@@ -75,11 +81,18 @@ def cmd_brief(args):
         "raw_data": {
             "cb_regime": cb["regime"],
             "funding_state": perps["funding_state"],
-            "top_trader_ls": perps.get("top_trader_ls_ratio"),
+            "leverage_state": perps["leverage_state"],
+            "oi_24h_delta": perps["oi_change_24h_pct"],
+            "perp_basis": perps["perp_basis_pct"],
+            "hashrate_eh": onchain["hashrate_eh"],
+            "hash_ribbon": onchain["hash_ribbon_state"],
+            "diff_change": onchain["difficulty_change_est_pct"],
+            "macro_regime": macro["macro_regime"],
+            "btc_dominance": macro["btc_dominance_pct"],
             "major_bid_wall": ob.get("major_bid_wall"),
             "major_ask_wall": ob.get("major_ask_wall"),
             "key_levels": levels,
-            "tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "atr": v.get("atr"), "vwap": v.get("vwap")} for k, v in tf_data.items()}
+            "tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "div": v.get("divergence"), "atr": v.get("atr"), "vwap": v.get("vwap")} for k, v in tf_data.items()}
         }
     }
     snapshot_id = save_snapshot(snapshot_payload)
@@ -100,20 +113,24 @@ def cmd_brief(args):
             "coinbase_regime": cb["regime"],
             "funding_rate_pct": perps["funding_rate_pct"],
             "funding_state": perps["funding_state"],
+            "leverage_state": perps["leverage_state"],
+            "oi_24h_delta_pct": perps["oi_change_24h_pct"],
+            "perp_basis_pct": perps["perp_basis_pct"],
             "top_trader_ls": perps.get("top_trader_ls_ratio"),
+            "hashrate_eh": onchain["hashrate_eh"],
+            "hash_ribbon": onchain["hash_ribbon_state"],
+            "diff_change_est": onchain["difficulty_change_est_pct"],
             "orderbook_imbalance": ob["imbalance"],
             "major_bid_wall": ob.get("major_bid_wall"),
             "major_ask_wall": ob.get("major_ask_wall"),
             "key_levels": levels,
-            "fear_greed": f"{onchain['fear_greed_val']} ({onchain['fear_greed_label']})",
-            "mempool_fastest_fee": onchain["mempool_fastest_fee"],
-            "stablecoin_7d_flow": f"{onchain['stablecoin_delta_7d_pct']:+.2f}%",
+            "macro": macro,
             "scores": {
                 "intraday": intra_score,
                 "swing": swing_score
             },
-            "multi_tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "atr": v.get("atr"), "vwap": v.get("vwap")} for k, v in tf_data.items()},
-            "news": [n["title"] for n in news[:3]],
+            "multi_tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "div": v.get("divergence"), "atr": v.get("atr"), "vwap": v.get("vwap")} for k, v in tf_data.items()},
+            "news": [f"[{n['source']}] {n['title']} ({n['sentiment_hint']})" for n in news[:4]],
             "active_learned_rules": [r["description"] for r in learned_rules],
             "open_trades_count": len(open_trades),
             "pending_postmortems_count": len(pending_pms)
@@ -124,30 +141,35 @@ def cmd_brief(args):
     print(f"=== BTC 360° INTELLIGENCE BRIEF [ID:{snapshot_id}] ===")
     print(f"• Price: ${spot['price']:,.2f} (24h: {spot['price_change_pct_24h']:+.2f}%) | 24h Taker CVD Buy: {spot['taker_buy_ratio']*100:.1f}%")
     print(f"• Coinbase Premium: {cb['coinbase_premium_pct']:+.4f}% [{cb['regime']}]")
-    print(f"• Perp Funding: {perps['funding_rate_pct']:+.4f}% [{perps['funding_state']}] | Top Trader L/S: {perps.get('top_trader_ls_ratio', 1.0)}")
+    print(f"• Perp Derivatives: Funding {perps['funding_rate_pct']:+.4f}% | OI: ${perps['open_interest_usd']/1e9:.2f}B (4h: {perps['oi_change_4h_pct']:+.2f}%, 24h: {perps['oi_change_24h_pct']:+.2f}%)")
+    print(f"  └ Basis Spread: {perps['perp_basis_pct']:+.4f}% | Top L/S: {perps.get('top_trader_ls_ratio', 1.0)} | Leverage State: [{perps['leverage_state']}]")
+    print(f"• Hashrate & Mining: {onchain['hashrate_eh']} EH/s (30d MA: {onchain['hashrate_ma30_eh']} vs 60d MA: {onchain['hashrate_ma60_eh']}) -> Hash Ribbon: [{onchain['hash_ribbon_state']}]")
+    print(f"  └ Difficulty Est: {onchain['difficulty_change_est_pct']:+.2f}% ({onchain['difficulty_remaining_blocks']} blocks) | Mempool: {onchain['mempool_fastest_fee']} sat/vB")
+    print(f"• Macro & Cross-Asset: BTC.D {macro['btc_dominance_pct']}% | Gold ${macro['gold_price']:,.2f} ({macro['gold_change_24h_pct']:+.2f}%) | DXY Proxy {macro['dxy_proxy_change_24h_pct']:+.2f}% [{macro['macro_regime']}]")
     print(f"• Orderbook Imbalance: {ob['imbalance']:+.3f} (Bids: {ob['total_bid_btc']} BTC / Asks: {ob['total_ask_btc']} BTC)")
     if ob.get("major_bid_wall"):
         w = ob["major_bid_wall"]
-        print(f"  └ Key Support Wall: ${w['price']:,.0f} ({w['size_btc']} BTC, {w['distance_pct']:+.2f}%)")
+        print(f"  └ Major Support Wall: ${w['price']:,.0f} ({w['size_btc']} BTC, {w['distance_pct']:+.2f}%)")
     if ob.get("major_ask_wall"):
         w = ob["major_ask_wall"]
-        print(f"  └ Key Resistance Wall: ${w['price']:,.0f} ({w['size_btc']} BTC, {w['distance_pct']:+.2f}%)")
-    print(f"• Key Levels: PDH ${levels['pdh']:,.0f} | PDL ${levels['pdl']:,.0f} | PWH ${levels['pwh']:,.0f} | PWL ${levels['pwl']:,.0f}")
-    print(f"• On-Chain: Mempool {onchain['mempool_fastest_fee']} sat/vB | Stablecoin 7d Flow: {onchain['stablecoin_delta_7d_pct']:+.2f}% | Sentiment: {onchain['fear_greed_val']}/100 ({onchain['fear_greed_label']})")
+        print(f"  └ Major Resistance Wall: ${w['price']:,.0f} ({w['size_btc']} BTC, {w['distance_pct']:+.2f}%)")
+    print(f"• Session & Key Levels: [{levels['active_session']}] | CME Close: ${levels['cme_close']:,.0f} (Gap: {levels['cme_gap_pct']:+.2f}%) | PDH ${levels['pdh']:,.0f} | PDL ${levels['pdl']:,.0f}")
+    print(f"• Sentiment & Liquidity: Fear&Greed: {onchain['fear_greed_val']}/100 ({onchain['fear_greed_label']}) | Stablecoin 7d Flow: {onchain['stablecoin_delta_7d_pct']:+.2f}%")
 
-    print("\n--- MULTI-TIMEFRAME MATRIX ---")
+    print("\n--- MULTI-TIMEFRAME MATRIX (WITH RSI DIVERGENCE) ---")
     for tf_key in ["15m", "1h", "4h", "1d", "1w"]:
         d = tf_data.get(tf_key, {})
-        print(f"[{tf_key:>3}] Trend: {d.get('trend','N/A'):<15} | RSI: {d.get('rsi',0):<5.1f} | VWAP: ${d.get('vwap',0):<7.0f} | ATR: ${d.get('atr',0):<6.0f}")
+        div_str = f"Div: {d.get('divergence')}" if d.get('divergence') != 'NONE' else "Div: None"
+        print(f"[{tf_key:>3}] Trend: {d.get('trend','N/A'):<15} | RSI: {d.get('rsi',0):<5.1f} | {div_str:<15} | VWAP: ${d.get('vwap',0):<7.0f} | ATR: ${d.get('atr',0):<6.0f}")
 
     print("\n--- DETERMINISTIC QUANT CONFLUENCE SCORES ---")
     print(f"• INTRADAY SCORE: {intra_score:+.1f} / 100 [{score_details['intraday']['bias']}]")
     print(f"• SWING SCORE:    {swing_score:+.1f} / 100 [{score_details['swing']['bias']}]")
 
     if news:
-        print("\n--- CATALYSTS / NEWS HEADLINES ---")
-        for n in news[:3]:
-            print(f"- {n['title']} ({n['sentiment_hint']})")
+        print("\n--- BTC & MACRO CATALYSTS / NEWS ---")
+        for n in news[:4]:
+            print(f"- [{n['source']}] {n['title']} ({n['sentiment_hint']})")
 
     if learned_rules:
         print("\n--- ACTIVE LEARNED RULES & MISTAKE GUARDS (DO NOT VIOLATE) ---")
@@ -320,7 +342,7 @@ def cmd_reset_test_data(args):
 
 
 def format_telegram_report() -> str:
-    """Constructs a comprehensive, clean Telegram Markdown report."""
+    """Constructs a comprehensive, institutional-grade Telegram Markdown report."""
     spot = get_binance_spot_data()
     market = get_btc_full_market_data()
     tf_data = {
@@ -330,36 +352,43 @@ def format_telegram_report() -> str:
         "1d": analyze_timeframe(get_klines("1d", 250)),
         "1w": analyze_timeframe(get_klines("1w", 250)),
     }
-    levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
+    levels = get_key_structural_levels(
+        get_klines("1d", 10),
+        get_klines("1w", 10),
+        get_klines("1h", 120),
+        spot["price"]
+    )
     intra, swing, details = compute_confluence_scores(tf_data, market)
     journal = get_trading_journal_summary()
     eval_res = evaluate_open_trades()
 
     tg_msg = f"""
-🟠 *BTC SPOT INTELLIGENCE REPORT*
-📅 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}
+🟠 *BTC 360° SPOT INTELLIGENCE REPORT*
+📅 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} | Session: `{levels['active_session']}`
 
 💰 *Spot Price:* `${spot['price']:,.2f}` (24h: `{spot['price_change_pct_24h']:+.2f}%`)
 🎯 *24h Taker CVD Buy:* `{spot['taker_buy_ratio']*100:.1f}%`
 🏛 *Coinbase Premium:* `{market['coinbase']['coinbase_premium_pct']:+.4f}%` ({market['coinbase']['regime']})
 ⚡ *Perp Funding:* `{market['perps']['funding_rate_pct']:+.4f}%` ({market['perps']['funding_state']})
-👥 *Top Trader L/S:* `{market['perps'].get('top_trader_ls_ratio', 1.0)}`
-🧱 *Orderbook Imbalance:* `{market['orderbook']['imbalance']:+.3f}`
-📊 *Sentiment:* `{market['onchain']['fear_greed_val']}/100` ({market['onchain']['fear_greed_label']})
-💧 *Stablecoin 7d Flow:* `{market['onchain']['stablecoin_delta_7d_pct']:+.2f}%`
+📊 *OI 24h Delta:* `{market['perps']['oi_change_24h_pct']:+.2f}%` | Basis: `{market['perps']['perp_basis_pct']:+.4f}%` [{market['perps']['leverage_state']}]
+⛏ *Hashrate:* `{market['onchain']['hashrate_eh']} EH/s` | Hash Ribbon: *[{market['onchain']['hash_ribbon_state']}]*
+📐 *Diff Adj:* `{market['onchain']['difficulty_change_est_pct']:+.2f}%` | Mempool: `{market['onchain']['mempool_fastest_fee']} sat/vB`
+🌍 *Macro:* BTC.D `{market['macro']['btc_dominance_pct']}%` | Gold `${market['macro']['gold_price']:,.2f}` | DXY Proxy `{market['macro']['dxy_proxy_change_24h_pct']:+.2f}%`
+🧱 *Orderbook Imbalance:* `{market['orderbook']['imbalance']:+.3f}` | Fear & Greed: `{market['onchain']['fear_greed_val']}/100`
 
 🎯 *Confluence Scores:*
 • *Intraday (15m/1h):* `{intra:+.1f}` [{details['intraday']['bias']}]
 • *Swing (4h/1D):* `{swing:+.1f}` [{details['swing']['bias']}]
 
-📈 *Multi-TF Trends:*
-• 15m: `{tf_data['15m'].get('trend')}` (RSI: `{tf_data['15m'].get('rsi')}`, VWAP: `${tf_data['15m'].get('vwap'):,.0f}`)
-• 1h:  `{tf_data['1h'].get('trend')}` (RSI: `{tf_data['1h'].get('rsi')}`, VWAP: `${tf_data['1h'].get('vwap'):,.0f}`)
-• 4h:  `{tf_data['4h'].get('trend')}` (RSI: `{tf_data['4h'].get('rsi')}`)
-• 1D:  `{tf_data['1d'].get('trend')}` (RSI: `{tf_data['1d'].get('rsi')}`)
+📈 *Multi-TF Trends & Divergences:*
+• 15m: `{tf_data['15m'].get('trend')}` (RSI: `{tf_data['15m'].get('rsi')}`, Div: `{tf_data['15m'].get('divergence')}`)
+• 1h:  `{tf_data['1h'].get('trend')}` (RSI: `{tf_data['1h'].get('rsi')}`, Div: `{tf_data['1h'].get('divergence')}`)
+• 4h:  `{tf_data['4h'].get('trend')}` (RSI: `{tf_data['4h'].get('rsi')}`, Div: `{tf_data['4h'].get('divergence')}`)
+• 1D:  `{tf_data['1d'].get('trend')}` (RSI: `{tf_data['1d'].get('rsi')}`, Div: `{tf_data['1d'].get('divergence')}`)
 • 1W:  `{tf_data['1w'].get('trend')}` (RSI: `{tf_data['1w'].get('rsi')}`)
 
-🧱 *Key Levels:*
+🧱 *Key Structural Levels & CME Gap:*
+• CME Friday Close: `${levels['cme_close']:,.0f}` (Gap: `{levels['cme_gap_pct']:+.2f}%`)
 • PDH: `${levels['pdh']:,.0f}` | PDL: `${levels['pdl']:,.0f}`
 • PWH: `${levels['pwh']:,.0f}` | PWL: `${levels['pwl']:,.0f}`
 """

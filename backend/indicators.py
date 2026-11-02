@@ -2,18 +2,21 @@
 BTC Spot Intelligence Hub - Mathematical Indicators & Confluence Engine
 Computes:
 - EMA (20, 50, 200) across multiple timeframes (15m, 1h, 4h, 1d, 1w)
-- RSI (14)
+- RSI (14) & Multi-Timeframe RSI Bullish/Bearish Divergence Detection
 - MACD (12, 26, 9)
 - ATR (14) for dynamic Stop-Loss / Take-Profit sizing
 - Bollinger Bands & Volatility Squeeze detection
 - VWAP (Session Volume-Weighted Average Price)
 - PDH/PDL (Previous Day High/Low) and PWH/PWL (Previous Week High/Low)
+- Global Session Radar (Asia, London, US Wall Street ETF, Weekend)
+- CME Friday Close Gap Detection ($ and %)
 - Deterministic Intraday Confluence Score (-100 to +100)
 - Deterministic Swing Confluence Score (-100 to +100)
 """
 
 import json
 import math
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from .database import get_active_rules
 
@@ -23,25 +26,22 @@ def calculate_ema(prices: List[float], period: int) -> List[float]:
     if not prices:
         return []
     if len(prices) < period:
-        # Fallback to simple moving average or initial price
         avg = sum(prices) / len(prices)
         return [avg] * len(prices)
 
     multiplier = 2.0 / (period + 1.0)
-    # Start with SMA of first period elements
     ema = [sum(prices[:period]) / period]
     for p in prices[period:]:
         ema.append((p - ema[-1]) * multiplier + ema[-1])
 
-    # Pad the beginning so the length matches prices
     pad = [ema[0]] * (period - 1)
     return pad + ema
 
 
-def calculate_rsi(prices: List[float], period: int = 14) -> float:
-    """Calculates Relative Strength Index (RSI)."""
+def calculate_rsi_series(prices: List[float], period: int = 14) -> List[float]:
+    """Calculates full Relative Strength Index (RSI) series for divergence detection."""
     if len(prices) < period + 1:
-        return 50.0
+        return [50.0] * len(prices)
 
     gains = []
     losses = []
@@ -50,18 +50,74 @@ def calculate_rsi(prices: List[float], period: int = 14) -> float:
         gains.append(max(0.0, change))
         losses.append(max(0.0, -change))
 
-    # Wilder's Smoothing
+    rsi_series = [50.0] * period
     avg_gain = sum(gains[:period]) / period
     avg_loss = sum(losses[:period]) / period
+
+    if avg_loss == 0:
+        rsi_series.append(100.0)
+    else:
+        rs = avg_gain / avg_loss
+        rsi_series.append(round(100.0 - (100.0 / (1.0 + rs)), 2))
 
     for i in range(period, len(gains)):
         avg_gain = (avg_gain * (period - 1) + gains[i]) / period
         avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+        if avg_loss == 0:
+            rsi_series.append(100.0)
+        else:
+            rs = avg_gain / avg_loss
+            rsi_series.append(round(100.0 - (100.0 / (1.0 + rs)), 2))
 
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return round(100.0 - (100.0 / (1.0 + rs)), 2)
+    return rsi_series
+
+
+def calculate_rsi(prices: List[float], period: int = 14) -> float:
+    """Calculates single latest Relative Strength Index (RSI)."""
+    series = calculate_rsi_series(prices, period)
+    return series[-1] if series else 50.0
+
+
+def detect_rsi_divergence(candles: List[Dict[str, float]], period: int = 14) -> str:
+    """
+    Detects classical Regular Bullish and Bearish RSI divergences:
+    - Regular Bullish: Price forms Lower Low while RSI forms Higher Low (Oversold reversal).
+    - Regular Bearish: Price forms Higher High while RSI forms Lower High (Overbought exhaustion).
+    """
+    if len(candles) < 30:
+        return "NONE"
+
+    closes = [c["close"] for c in candles]
+    lows = [c["low"] for c in candles]
+    highs = [c["high"] for c in candles]
+    rsi_series = calculate_rsi_series(closes, period)
+
+    # Window 1: Recent 6 candles
+    recent_low = min(lows[-6:])
+    recent_low_idx = -6 + lows[-6:].index(recent_low)
+    recent_rsi_at_low = rsi_series[recent_low_idx]
+
+    # Window 2: Prior 22 candles
+    prior_low = min(lows[-28:-6])
+    prior_low_idx = -28 + lows[-28:-6].index(prior_low)
+    prior_rsi_at_low = rsi_series[prior_low_idx]
+
+    if recent_low < prior_low * 0.999 and recent_rsi_at_low > (prior_rsi_at_low + 2.0) and recent_rsi_at_low < 50.0:
+        return "BULLISH_DIV"
+
+    # Bearish check
+    recent_high = max(highs[-6:])
+    recent_high_idx = -6 + highs[-6:].index(recent_high)
+    recent_rsi_at_high = rsi_series[recent_high_idx]
+
+    prior_high = max(highs[-28:-6])
+    prior_high_idx = -28 + highs[-28:-6].index(prior_high)
+    prior_rsi_at_high = rsi_series[prior_high_idx]
+
+    if recent_high > prior_high * 1.001 and recent_rsi_at_high < (prior_rsi_at_high - 2.0) and recent_rsi_at_high > 50.0:
+        return "BEARISH_DIV"
+
+    return "NONE"
 
 
 def calculate_macd(prices: List[float], fast: int = 12, slow: int = 26, signal: int = 9) -> Dict[str, float]:
@@ -157,10 +213,11 @@ def analyze_timeframe(candles: List[Dict[str, float]]) -> Dict[str, Any]:
     ema200 = calculate_ema(closes, 200)[-1] if len(closes) >= 200 else ema50
 
     rsi = calculate_rsi(closes, 14)
+    divergence = detect_rsi_divergence(candles, 14)
     macd = calculate_macd(closes)
     atr = calculate_atr(candles, 14)
     bb = calculate_bollinger_bands(closes, 20)
-    vwap = calculate_vwap(candles[-30:])  # recent session vwap
+    vwap = calculate_vwap(candles[-30:])
 
     # Trend evaluation with proper hierarchy
     if current_price > ema20 > ema50:
@@ -181,6 +238,7 @@ def analyze_timeframe(candles: List[Dict[str, float]]) -> Dict[str, Any]:
         "ema50": round(ema50, 2),
         "ema200": round(ema200, 2),
         "rsi": rsi,
+        "divergence": divergence,
         "macd": macd,
         "atr": atr,
         "bollinger": bb,
@@ -188,8 +246,54 @@ def analyze_timeframe(candles: List[Dict[str, float]]) -> Dict[str, Any]:
     }
 
 
-def get_key_structural_levels(daily_candles: List[Dict[str, float]], weekly_candles: List[Dict[str, float]]) -> Dict[str, float]:
-    """Computes Previous Day High/Low (PDH/PDL) and Previous Week High/Low (PWH/PWL)."""
+def get_session_and_cme_info(hourly_candles: List[Dict[str, float]], current_price: float) -> Dict[str, Any]:
+    """
+    Identifies the active global trading session and finds the most recent
+    Friday 20:00/21:00 UTC CME Close price to detect active CME Gaps.
+    """
+    now = datetime.now(timezone.utc)
+    hour = now.hour
+    weekday = now.weekday()  # 0=Monday, 4=Friday, 5=Saturday, 6=Sunday
+
+    if weekday >= 5:
+        active_session = "WEEKEND_LOW_LIQUIDITY"
+    elif 13 <= hour < 21:
+        active_session = "US_WALL_STREET_ETF"
+    elif 8 <= hour < 13:
+        active_session = "LONDON_EU"
+    else:
+        active_session = "ASIA"
+
+    # Scan hourly candles backwards to find last Friday 20:00 or 21:00 UTC
+    cme_close = 0.0
+    for c in reversed(hourly_candles):
+        ts_sec = c["time"] / 1000.0
+        dt = datetime.fromtimestamp(ts_sec, tz=timezone.utc)
+        if dt.weekday() == 4 and dt.hour in (20, 21):
+            cme_close = c["close"]
+            break
+
+    cme_gap_usd = 0.0
+    cme_gap_pct = 0.0
+    if cme_close > 0 and current_price > 0:
+        cme_gap_usd = round(cme_close - current_price, 2)
+        cme_gap_pct = round(((cme_close - current_price) / current_price) * 100.0, 2)
+
+    return {
+        "active_session": active_session,
+        "cme_close": round(cme_close, 2),
+        "cme_gap_usd": cme_gap_usd,
+        "cme_gap_pct": cme_gap_pct
+    }
+
+
+def get_key_structural_levels(
+    daily_candles: List[Dict[str, float]],
+    weekly_candles: List[Dict[str, float]],
+    hourly_candles: Optional[List[Dict[str, float]]] = None,
+    current_price: float = 0.0
+) -> Dict[str, Any]:
+    """Computes PDH/PDL, PWH/PWL, Active Trading Session, and CME Gap level."""
     pdh = 0.0
     pdl = 0.0
     pwh = 0.0
@@ -205,11 +309,19 @@ def get_key_structural_levels(daily_candles: List[Dict[str, float]], weekly_cand
         pwh = prev_week["high"]
         pwl = prev_week["low"]
 
+    session_info = get_session_and_cme_info(hourly_candles or [], current_price) if hourly_candles else {
+        "active_session": "UNKNOWN", "cme_close": 0.0, "cme_gap_usd": 0.0, "cme_gap_pct": 0.0
+    }
+
     return {
         "pdh": round(pdh, 2),
         "pdl": round(pdl, 2),
         "pwh": round(pwh, 2),
-        "pwl": round(pwl, 2)
+        "pwl": round(pwl, 2),
+        "active_session": session_info["active_session"],
+        "cme_close": session_info["cme_close"],
+        "cme_gap_usd": session_info["cme_gap_usd"],
+        "cme_gap_pct": session_info["cme_gap_pct"]
     }
 
 
@@ -219,7 +331,12 @@ def compute_confluence_scores(
 ) -> Tuple[float, float, Dict[str, Any]]:
     """
     Computes Deterministic Intraday (-100 to +100) and Swing (-100 to +100) scores
-    using dynamic weights from strategy_rules.
+    incorporating:
+    - Multi-TF Trend & RSI Divergences
+    - Coinbase Premium Regime
+    - Perp Funding, OI 24h Delta % & Leverage Flush State
+    - Bitcoin Hash Ribbons & Difficulty Adjustment
+    - Stablecoin 7d Flow & Macro Dollar (DXY) Regime
     """
     rules = {r["rule_key"]: json.loads(r["value_json"]) for r in get_active_rules()}
     intraday_weights = rules.get("intraday_weights", {
@@ -249,7 +366,7 @@ def compute_confluence_scores(
         trend_val = -0.5
     intra_score += trend_val * intraday_weights.get("ema_trend", 20)
 
-    # RSI component (15m + 1h)
+    # RSI & Divergence component (15m + 1h)
     rsi15m = tf15m.get("rsi", 50)
     rsi_val = 0.0
     if 45 <= rsi15m <= 65:
@@ -258,7 +375,13 @@ def compute_confluence_scores(
         rsi_val = 0.8
     elif rsi15m > 70:
         rsi_val = -0.8
-    intra_score += rsi_val * intraday_weights.get("rsi_momentum", 15)
+
+    # Apply bonus/penalty for RSI Divergence
+    if tf15m.get("divergence") == "BULLISH_DIV" or tf1h.get("divergence") == "BULLISH_DIV":
+        rsi_val += 0.5
+    elif tf15m.get("divergence") == "BEARISH_DIV" or tf1h.get("divergence") == "BEARISH_DIV":
+        rsi_val -= 0.5
+    intra_score += max(-1.0, min(1.0, rsi_val)) * intraday_weights.get("rsi_momentum", 15)
 
     # MACD component (15m histogram)
     macd15m = tf15m.get("macd", {})
@@ -275,10 +398,17 @@ def compute_confluence_scores(
     cb_val = max(-1.0, min(1.0, cb_prem / 0.05))
     intra_score += cb_val * intraday_weights.get("coinbase_premium", 15)
 
-    # Taker CVD ratio (Aggressive spot buyers)
+    # Taker CVD ratio
     taker_ratio = market_data.get("spot", {}).get("taker_buy_ratio", 0.50)
-    taker_val = max(-1.0, min(1.0, (taker_ratio - 0.50) * 5.0))  # 0.52 -> +0.10, 0.56 -> +0.30
+    taker_val = max(-1.0, min(1.0, (taker_ratio - 0.50) * 5.0))
     intra_score += taker_val * intraday_weights.get("taker_cvd", 15)
+
+    # Leverage state adjustment
+    leverage_state = market_data.get("perps", {}).get("leverage_state", "")
+    if leverage_state == "LEVERAGE_FLUSH_COMPLETED":
+        intra_score += 6.0
+    elif leverage_state == "OVERLEVERAGED_PUMP_RISK":
+        intra_score -= 6.0
 
     # --- 2. SWING SCORE CALCULATION (-100 to +100) ---
     swing_score = 0.0
@@ -291,12 +421,18 @@ def compute_confluence_scores(
     htf_bull_count = sum(1 for tf in [tf4h, tf1d, tf1w] if "BULLISH" in tf.get("trend", ""))
     htf_bear_count = sum(1 for tf in [tf4h, tf1d, tf1w] if "BEARISH" in tf.get("trend", ""))
     htf_val = (htf_bull_count - htf_bear_count) / 3.0
-    swing_score += htf_val * swing_weights.get("daily_weekly_trend", 25)
+
+    # Apply 4h/1D RSI Divergence to HTF trend
+    if tf4h.get("divergence") == "BULLISH_DIV" or tf1d.get("divergence") == "BULLISH_DIV":
+        htf_val += 0.3
+    elif tf4h.get("divergence") == "BEARISH_DIV" or tf1d.get("divergence") == "BEARISH_DIV":
+        htf_val -= 0.3
+    swing_score += max(-1.0, min(1.0, htf_val)) * swing_weights.get("daily_weekly_trend", 25)
 
     # Coinbase premium regime
     swing_score += cb_val * swing_weights.get("coinbase_premium_regime", 20)
 
-    # Funding & OI divergence (Spot loves neutral or negative funding, hates overheated longs)
+    # Funding & OI divergence
     funding_pct = market_data.get("perps", {}).get("funding_rate_pct", 0.0)
     if funding_pct <= 0.0:
         funding_val = 1.0
@@ -306,12 +442,19 @@ def compute_confluence_scores(
         funding_val = -1.0
     else:
         funding_val = 0.0
+    if leverage_state == "LEVERAGE_FLUSH_COMPLETED":
+        funding_val = min(1.0, funding_val + 0.3)
     swing_score += funding_val * swing_weights.get("funding_oi_divergence", 20)
 
-    # On-chain Mempool activity
-    fastest_fee = market_data.get("onchain", {}).get("mempool_fastest_fee", 2.0)
-    mempool_val = 0.5 if fastest_fee >= 5 else 0.0
-    swing_score += mempool_val * swing_weights.get("onchain_mempool_activity", 15)
+    # Hash Ribbons & On-chain Mempool activity
+    hash_ribbon = market_data.get("onchain", {}).get("hash_ribbon_state", "BULLISH_EXPANSION")
+    if hash_ribbon == "RECOVERY_BUY_SIGNAL":
+        ribbon_val = 1.0
+    elif hash_ribbon == "BULLISH_EXPANSION":
+        ribbon_val = 0.5
+    else:  # MINER_CAPITULATION
+        ribbon_val = -0.8
+    swing_score += ribbon_val * swing_weights.get("onchain_mempool_activity", 15)
 
     # Stablecoin Liquidity (7d Net Flow)
     stable_flow = market_data.get("onchain", {}).get("stablecoin_delta_7d_pct", 0.0)
@@ -328,6 +471,14 @@ def compute_confluence_scores(
         fng_val = -1.0
     else:
         fng_val = 0.0
+
+    # Macro DXY Dollar adjustment
+    macro_regime = market_data.get("macro", {}).get("macro_regime", "")
+    if macro_regime == "WEAK_DOLLAR_TAILWIND":
+        fng_val = min(1.0, fng_val + 0.2)
+    elif macro_regime == "STRONG_DOLLAR_HEADWIND":
+        fng_val = max(-1.0, fng_val - 0.2)
+
     swing_score += fng_val * swing_weights.get("fear_greed_contrarian", 10)
 
     # Clamp scores
@@ -354,7 +505,7 @@ def compute_confluence_scores(
                 "htf_trend": round(htf_val, 2),
                 "coinbase_regime": round(cb_val, 2),
                 "funding_regime": round(funding_val, 2),
-                "mempool": round(mempool_val, 2),
+                "hash_ribbon": round(ribbon_val, 2),
                 "stablecoin_flow": round(stable_val, 2),
                 "fear_greed": round(fng_val, 2)
             }
@@ -366,7 +517,7 @@ def compute_confluence_scores(
 
 if __name__ == "__main__":
     from .market_data import get_btc_full_market_data, get_klines
-    print("Testing Updated Indicators & Confluence Engine...")
+    print("Testing upgraded indicators.py...")
     market = get_btc_full_market_data()
     tf_data = {
         "15m": analyze_timeframe(get_klines("15m", 250)),
@@ -375,11 +526,9 @@ if __name__ == "__main__":
         "1d": analyze_timeframe(get_klines("1d", 250)),
         "1w": analyze_timeframe(get_klines("1w", 250)),
     }
-    levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
+    levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10), get_klines("1h", 120), market["spot"]["price"])
     intra, swing, details = compute_confluence_scores(tf_data, market)
-    print(f"Intraday Confluence Score: {intra} / 100 ({details['intraday']['bias']})")
-    print(f"Swing Confluence Score: {swing} / 100 ({details['swing']['bias']})")
+    print(f"Intraday Score: {intra} | Swing Score: {swing}")
     for tf in ["15m", "1h", "4h", "1d", "1w"]:
-        d = tf_data[tf]
-        print(f"[{tf:>3}] Trend: {d.get('trend')} | RSI: {d.get('rsi')} | VWAP: ${d.get('vwap')} | EMA20: ${d.get('ema20')} | EMA50: ${d.get('ema50')} | EMA200: ${d.get('ema200')}")
-    print(f"Key Structural Levels: PDH: ${levels['pdh']}, PDL: ${levels['pdl']}, PWH: ${levels['pwh']}, PWL: ${levels['pwl']}")
+        print(f"[{tf:>3}] Trend: {tf_data[tf]['trend']} | RSI: {tf_data[tf]['rsi']} | Div: {tf_data[tf]['divergence']}")
+    print(f"Session: {levels['active_session']} | CME Close: ${levels['cme_close']:,.0f} (Gap: {levels['cme_gap_pct']:+.2f}%)")

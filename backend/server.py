@@ -13,7 +13,6 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
-# Ensure base directory is in sys.path
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -83,7 +82,6 @@ class BTCHubRequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/snapshot":
             try:
                 market = get_btc_full_market_data()
-                # Use 250 candles to ensure accurate EMA 20, 50, and 200 calculations
                 tf_data = {
                     "15m": analyze_timeframe(get_klines("15m", 250)),
                     "1h": analyze_timeframe(get_klines("1h", 250)),
@@ -91,7 +89,12 @@ class BTCHubRequestHandler(BaseHTTPRequestHandler):
                     "1d": analyze_timeframe(get_klines("1d", 250)),
                     "1w": analyze_timeframe(get_klines("1w", 250)),
                 }
-                levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
+                levels = get_key_structural_levels(
+                    get_klines("1d", 10),
+                    get_klines("1w", 10),
+                    get_klines("1h", 120),
+                    market["spot"]["price"]
+                )
                 intra_score, swing_score, details = compute_confluence_scores(tf_data, market)
                 return self._send_json({
                     "market": market,

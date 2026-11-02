@@ -294,6 +294,11 @@ async function loadMarketSnapshot() {
     document.getElementById("hdr-funding").innerText = `${perps.funding_rate_pct >= 0 ? "+" : ""}${perps.funding_rate_pct.toFixed(4)}%`;
     document.getElementById("hdr-ls-ratio").innerText = perps.top_trader_ls_ratio || "1.00";
 
+    if (levels) {
+      document.getElementById("hdr-session").innerText = levels.active_session?.replace(/_/g, " ") || "--";
+      document.getElementById("hdr-cme-gap").innerText = `${levels.cme_gap_pct >= 0 ? "+" : ""}${levels.cme_gap_pct?.toFixed(2) || "0.00"}%`;
+    }
+
     // Confluence Score Cards
     renderScores(data.intraday_score, data.swing_score, data.score_details);
 
@@ -305,6 +310,51 @@ async function loadMarketSnapshot() {
     document.getElementById("radar-stable-flow").innerText = `${onchain.stablecoin_delta_7d_pct >= 0 ? "+" : ""}${onchain.stablecoin_delta_7d_pct.toFixed(2)}%`;
     document.getElementById("radar-stable-mcap").innerText = `$${(onchain.stablecoin_mcap_usd / 1e9).toFixed(1)}B Total`;
 
+    // Hashrate & Miner Ribbons
+    document.getElementById("radar-hashrate").innerText = `${onchain.hashrate_eh?.toFixed(1) || "0.0"} EH/s`;
+    const ribbonState = onchain.hash_ribbon_state || "UNKNOWN";
+    const ribbonBadgeClass = ribbonState === "BULLISH_EXPANSION" ? "badge-bullish" : (ribbonState === "MINER_CAPITULATION" ? "badge-bearish" : "badge-neutral");
+    document.getElementById("radar-hash-ribbon").innerHTML = `<span class="badge ${ribbonBadgeClass}">${ribbonState.replace(/_/g, " ")}</span>`;
+    document.getElementById("radar-diff-est").innerText = `${onchain.diff_change_est_pct >= 0 ? "+" : ""}${onchain.diff_change_est_pct?.toFixed(2) || "0.00"}%`;
+    document.getElementById("radar-miner-guard").innerText = ribbonState === "MINER_CAPITULATION" ? "⚠️ High Miner Sell Pressure" : (ribbonState === "RECOVERY" ? "🔄 Miner Capitulation Recovery" : "✅ Miners Healthy / Expanding");
+
+    // Derivatives & Open Interest Delta
+    document.getElementById("radar-oi-usd").innerText = `$${((perps.open_interest_usd || 0) / 1e9).toFixed(2)}B`;
+    const oi24h = perps.open_interest_delta_24h_pct || 0;
+    const oi4h = perps.open_interest_delta_4h_pct || 0;
+    document.getElementById("radar-oi-24h").innerText = `${oi24h >= 0 ? "+" : ""}${oi24h.toFixed(2)}%`;
+    document.getElementById("radar-oi-24h").style.color = oi24h >= 0 ? "var(--color-bullish)" : "var(--color-bearish)";
+    document.getElementById("radar-oi-4h").innerText = `4h: ${oi4h >= 0 ? "+" : ""}${oi4h.toFixed(2)}%`;
+    const perpBasis = perps.perp_basis_pct || 0;
+    document.getElementById("radar-perp-basis").innerText = `${perpBasis >= 0 ? "+" : ""}${perpBasis.toFixed(3)}%`;
+    const levRegime = perps.leverage_regime || "NORMAL_POSITIONING";
+    const levBadgeClass = levRegime === "LEVERAGE_FLUSH_COMPLETED" ? "badge-bullish" : (levRegime === "OVERLEVERAGED_LONG_RISK" ? "badge-bearish" : "badge-neutral");
+    document.getElementById("radar-leverage-regime").innerHTML = `<span class="badge ${levBadgeClass}">${levRegime.replace(/_/g, " ")}</span>`;
+
+    // Macro & Cross-Asset
+    const macro = data.market.macro || {};
+    document.getElementById("radar-btc-dom").innerText = `${macro.btc_dominance_pct?.toFixed(2) || "0.00"}%`;
+    document.getElementById("radar-gold-paxg").innerText = `$${macro.gold_paxg_usd?.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) || "0"}`;
+    document.getElementById("radar-gold-change").innerText = `24h: ${macro.gold_change_24h_pct >= 0 ? "+" : ""}${macro.gold_change_24h_pct?.toFixed(2) || "0.00"}%`;
+    document.getElementById("radar-dxy-proxy").innerText = `${macro.dxy_proxy_pct >= 0 ? "+" : ""}${macro.dxy_proxy_pct?.toFixed(2) || "0.00"}%`;
+    const macroRegime = macro.macro_regime || "NEUTRAL_MACRO";
+    const macroBadgeClass = macroRegime === "BULLISH_MACRO" ? "badge-bullish" : (macroRegime === "BEARISH_MACRO" ? "badge-bearish" : "badge-neutral");
+    document.getElementById("radar-macro-regime").innerHTML = `<span class="badge ${macroBadgeClass}">${macroRegime.replace(/_/g, " ")}</span>`;
+    document.getElementById("radar-eth-btc").innerText = `ETH/BTC: ${macro.eth_btc_ratio?.toFixed(5) || "0.00000"}`;
+
+    // Global Session & CME Gap
+    if (levels) {
+      document.getElementById("radar-active-session").innerHTML = `<span class="badge badge-accent">${levels.active_session?.replace(/_/g, " ") || "--"}</span>`;
+      document.getElementById("radar-session-desc").innerText = levels.session_description || "Session Hours & Dynamics";
+      document.getElementById("radar-cme-close").innerText = `$${levels.cme_close?.toLocaleString() || "0"}`;
+      document.getElementById("radar-cme-gap-val").innerText = `${levels.cme_gap_pct >= 0 ? "+" : ""}${levels.cme_gap_pct?.toFixed(2) || "0.00"}%`;
+      document.getElementById("radar-cme-gap-usd").innerText = `${levels.cme_gap_usd >= 0 ? "+$" : "-$"}${Math.abs(levels.cme_gap_usd || 0).toLocaleString()} Gap`;
+      const isGapOpen = Math.abs(levels.cme_gap_pct || 0) >= 0.3;
+      document.getElementById("radar-cme-magnet").innerHTML = isGapOpen 
+        ? `<span class="badge badge-neutral">OPEN GAP (${levels.cme_gap_pct >= 0 ? 'ABOVE' : 'BELOW'})</span>` 
+        : `<span class="badge">CLOSED</span>`;
+    }
+
     // Multi-Timeframe Table
     renderTimeframeTable(data.multi_tf);
 
@@ -314,6 +364,7 @@ async function loadMarketSnapshot() {
       document.getElementById("lvl-pdl").innerText = `$${levels.pdl.toLocaleString()}`;
       document.getElementById("lvl-pwh").innerText = `$${levels.pwh.toLocaleString()}`;
       document.getElementById("lvl-pwl").innerText = `$${levels.pwl.toLocaleString()}`;
+      document.getElementById("lvl-cme").innerText = levels.cme_close ? `$${levels.cme_close.toLocaleString()}` : "N/A";
     }
 
     // Orderbook Walls
@@ -364,11 +415,20 @@ function renderTimeframeTable(tfData) {
     const rsiClass = d.rsi > 70 ? "color: var(--color-bearish);" : (d.rsi < 30 ? "color: var(--color-bullish);" : "");
     const squeezePill = d.bollinger?.squeeze ? `<span style="color:var(--color-neutral); font-weight:700;">SQUEEZE</span>` : `<span style="color:var(--text-sub);">Normal</span>`;
 
+    const div = d.rsi_divergence || "NONE";
+    let divPill = '<span style="color:var(--text-sub); font-size:0.75rem;">None</span>';
+    if (div === "BULLISH_DIV") {
+      divPill = '<span class="badge badge-bullish" style="font-size:0.7rem;">BULL DIV</span>';
+    } else if (div === "BEARISH_DIV") {
+      divPill = '<span class="badge badge-bearish" style="font-size:0.7rem;">BEAR DIV</span>';
+    }
+
     html += `
       <tr>
         <td><strong>${tf.toUpperCase()}</strong></td>
         <td style="${trendClass}; font-weight: 600;">${d.trend?.replace(/_/g, " ") || "N/A"}</td>
         <td style="${rsiClass}">${d.rsi?.toFixed(1) || "-"}</td>
+        <td>${divPill}</td>
         <td>$${d.vwap?.toLocaleString() || "-"}</td>
         <td>$${d.atr?.toLocaleString() || "0"}</td>
         <td>${squeezePill}</td>

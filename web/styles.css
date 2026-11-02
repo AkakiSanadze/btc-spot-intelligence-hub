@@ -137,6 +137,16 @@ body {
   color: var(--color-bearish) !important;
 }
 
+.badge-neutral {
+  background: rgba(245, 158, 11, 0.15) !important;
+  color: var(--color-neutral) !important;
+}
+
+.badge-accent {
+  background: var(--color-accent-soft) !important;
+  color: var(--color-accent) !important;
+}
+
 /* Nav Tabs */
 .nav-tabs {
   display: flex;

@@ -3,12 +3,13 @@ BTC Spot Intelligence Hub - Market Data Aggregator
 100% Free, Zero-Key Public APIs for:
 - Binance Spot (Price, 24h stats, 24h Taker Buy Volume Ratio)
 - Coinbase Spot (Price, Coinbase Premium Index %)
-- Binance Perps (Funding Rate, Open Interest, Top Trader Long/Short Ratio)
+- Binance Perps (Funding Rate, OI, 4h/24h OI Delta %, Perp-Spot Basis %, Top Trader L/S)
 - Binance Orderbook (Bid/Ask Imbalance & Grouped Liquidity Clusters)
-- Mempool.space (BTC On-Chain Transaction Fees & Backlog)
+- Mempool.space (Fees, Hashrate EH/s, Hash Ribbons 30d/60d MA, Difficulty Adjustment)
 - Alternative.me (Crypto Fear & Greed Index)
 - DefiLlama (Stablecoin Liquidity & 7-day Flow)
-- Cointelegraph / RSS (BTC News & Catalysts)
+- Macro & Cross-Asset (BTC Dominance %, Gold PAXG, ETH/BTC, DXY Dollar Proxy)
+- Multi-Source RSS News Filter (Cointelegraph, CoinDesk)
 - Multi-Timeframe Klines (15m, 1h, 4h, 1d, 1w)
 """
 
@@ -23,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# SSL Context for HTTPS calls without verification friction
+# SSL Context for HTTPS calls without certificate friction
 _SSL_CTX = ssl.create_default_context()
 _SSL_CTX.check_hostname = False
 _SSL_CTX.verify_mode = ssl.CERT_NONE
@@ -85,7 +86,7 @@ def get_binance_spot_data() -> Dict[str, Any]:
         "price_change_pct_24h": price_change_pct_24h,
         "high_24h": high_24h,
         "low_24h": low_24h,
-        "taker_buy_ratio": taker_buy_ratio,  # e.g. 0.52 = 52% aggressive buyers
+        "taker_buy_ratio": taker_buy_ratio,
         "taker_buy_btc_24h": round(tot_taker_buy, 1)
     }
 
@@ -125,11 +126,20 @@ def get_coinbase_premium(binance_price: float) -> Dict[str, Any]:
     }
 
 
-def get_binance_perps_data() -> Dict[str, Any]:
-    """Fetches Binance BTCUSDT perpetual funding rate, open interest, and Top Trader L/S Ratio."""
+def get_binance_perps_data(spot_price: float = 0.0) -> Dict[str, Any]:
+    """
+    Fetches Binance BTCUSDT perpetual data:
+    - Funding Rate
+    - Open Interest (OI) & Mark Price
+    - 4h & 24h OI Delta %
+    - Perp-to-Spot Basis % Spread
+    - Leverage Flush Detection
+    - Top Trader Long/Short Ratio
+    """
     premium_data = _fetch_json("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT") or {}
     oi_data = _fetch_json("https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT") or {}
     ls_data = _fetch_json("https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=BTCUSDT&period=1h&limit=1") or [{}]
+    oi_hist = _fetch_json("https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1h&limit=25") or []
 
     funding_rate_raw = float(premium_data.get("lastFundingRate", 0.0))
     funding_rate_pct = round(funding_rate_raw * 100.0, 4)
@@ -142,6 +152,38 @@ def get_binance_perps_data() -> Dict[str, Any]:
         top_trader_ls_ratio = float(ls_data[0].get("longShortRatio", 1.0))
     except (IndexError, ValueError, TypeError):
         pass
+
+    # Open Interest 4h & 24h Delta %
+    oi_change_4h_pct = 0.0
+    oi_change_24h_pct = 0.0
+    try:
+        if len(oi_hist) >= 5:
+            oi_now = float(oi_hist[-1].get("sumOpenInterest", 0.0))
+            oi_4h = float(oi_hist[-5].get("sumOpenInterest", 0.0))
+            if oi_4h > 0:
+                oi_change_4h_pct = round(((oi_now - oi_4h) / oi_4h) * 100.0, 2)
+        if len(oi_hist) >= 24:
+            oi_now = float(oi_hist[-1].get("sumOpenInterest", 0.0))
+            oi_24h = float(oi_hist[0].get("sumOpenInterest", 0.0))
+            if oi_24h > 0:
+                oi_change_24h_pct = round(((oi_now - oi_24h) / oi_24h) * 100.0, 2)
+    except Exception as e:
+        logger.warning(f"Failed calculating OI delta: {e}")
+
+    # Perp-to-Spot Basis % Spread
+    perp_basis_pct = 0.0
+    if spot_price > 0 and mark_price > 0:
+        perp_basis_pct = round(((mark_price - spot_price) / spot_price) * 100.0, 4)
+
+    # Leverage state determination
+    if oi_change_24h_pct <= -3.0:
+        leverage_state = "LEVERAGE_FLUSH_COMPLETED"
+    elif oi_change_4h_pct >= 3.0 and funding_rate_pct > 0.02:
+        leverage_state = "OVERLEVERAGED_PUMP_RISK"
+    elif perp_basis_pct < -0.05:
+        leverage_state = "PERP_DISCOUNT_BACKWARDATION"
+    else:
+        leverage_state = "NORMAL_POSITIONING"
 
     if funding_rate_pct > 0.035:
         funding_state = "OVERHEATED_LONGS"
@@ -159,6 +201,10 @@ def get_binance_perps_data() -> Dict[str, Any]:
         "mark_price": mark_price,
         "open_interest_btc": round(open_interest_btc, 2),
         "open_interest_usd": open_interest_usd,
+        "oi_change_4h_pct": oi_change_4h_pct,
+        "oi_change_24h_pct": oi_change_24h_pct,
+        "perp_basis_pct": perp_basis_pct,
+        "leverage_state": leverage_state,
         "top_trader_ls_ratio": top_trader_ls_ratio,
         "funding_state": funding_state
     }
@@ -186,7 +232,6 @@ def get_orderbook_liquidity(current_price: float) -> Dict[str, Any]:
     bids = [(float(p), float(q)) for p, q in raw_bids]
     asks = [(float(p), float(q)) for p, q in raw_asks]
 
-    # Filter within +- 5% of current price
     valid_bids = [(p, q) for p, q in bids if p >= current_price * 0.95]
     valid_asks = [(p, q) for p, q in asks if p <= current_price * 1.05]
 
@@ -196,7 +241,6 @@ def get_orderbook_liquidity(current_price: float) -> Dict[str, Any]:
     total_vol = total_bid_btc + total_ask_btc
     imbalance = round((total_bid_btc - total_ask_btc) / total_vol, 3) if total_vol > 0 else 0.0
 
-    # Group into $100 buckets to find dense walls
     bid_buckets: Dict[int, float] = {}
     for p, q in valid_bids:
         bucket = int(p // 100) * 100
@@ -207,7 +251,6 @@ def get_orderbook_liquidity(current_price: float) -> Dict[str, Any]:
         bucket = int(p // 100) * 100
         ask_buckets[bucket] = ask_buckets.get(bucket, 0.0) + q
 
-    # Sort buckets by total accumulated BTC
     sorted_bid_clusters = sorted(bid_buckets.items(), key=lambda x: x[1], reverse=True)
     sorted_ask_clusters = sorted(ask_buckets.items(), key=lambda x: x[1], reverse=True)
 
@@ -223,7 +266,6 @@ def get_orderbook_liquidity(current_price: float) -> Dict[str, Any]:
         dist = round(((p_a - current_price) / current_price) * 100.0, 2)
         major_ask_wall = {"price": p_a, "size_btc": round(q_a, 1), "size_usd": round(p_a * q_a, 0), "distance_pct": dist}
 
-    # Top 3 walls for display
     top_walls = []
     for p_b, q_b in sorted_bid_clusters[:3]:
         dist = round(((p_b - current_price) / current_price) * 100.0, 2)
@@ -243,12 +285,38 @@ def get_orderbook_liquidity(current_price: float) -> Dict[str, Any]:
 
 
 def get_onchain_and_sentiment() -> Dict[str, Any]:
-    """Fetches mempool.space fees, backlog, Alternative.me Fear & Greed, and DefiLlama Stablecoin flow."""
-    # Mempool fees & backlog
+    """
+    Fetches:
+    - mempool.space fees & recommended sat/vB
+    - Bitcoin Hashrate (EH/s) & Hash Ribbons (30d vs 60d MA)
+    - Mining Difficulty Adjustment estimate & blocks remaining
+    - Alternative.me Fear & Greed Index
+    - DefiLlama Stablecoin Liquidity & 7-day Flow
+    """
     mempool_fees = _fetch_json("https://mempool.space/api/v1/fees/recommended") or {}
     fastest_fee = float(mempool_fees.get("fastestFee", 2.0))
     half_hour_fee = float(mempool_fees.get("halfHourFee", 1.0))
     minimum_fee = float(mempool_fees.get("minimumFee", 1.0))
+
+    # Bitcoin Hashrate & Hash Ribbons (3m daily data)
+    hr_data = _fetch_json("https://mempool.space/api/v1/mining/hashrate/3m", timeout=6) or {}
+    cur_hr_eh = round(float(hr_data.get("currentHashrate", 0.0)) / 1e18, 1)
+    raw_hashrates = [float(x.get("avgHashrate", 0.0)) / 1e18 for x in hr_data.get("hashrates", []) if "avgHashrate" in x]
+
+    hashrate_ma30_eh = round(sum(raw_hashrates[-30:]) / 30.0, 1) if len(raw_hashrates) >= 30 else cur_hr_eh
+    hashrate_ma60_eh = round(sum(raw_hashrates[-60:]) / 60.0, 1) if len(raw_hashrates) >= 60 else cur_hr_eh
+
+    if hashrate_ma30_eh < hashrate_ma60_eh:
+        hash_ribbon_state = "MINER_CAPITULATION"
+    elif len(raw_hashrates) >= 67 and (sum(raw_hashrates[-37:-7]) / 30.0) < (sum(raw_hashrates[-67:-7]) / 60.0):
+        hash_ribbon_state = "RECOVERY_BUY_SIGNAL"
+    else:
+        hash_ribbon_state = "BULLISH_EXPANSION"
+
+    # Difficulty Adjustment
+    diff_data = _fetch_json("https://mempool.space/api/v1/difficulty-adjustment", timeout=6) or {}
+    difficulty_change_est_pct = round(float(diff_data.get("difficultyChange", 0.0)), 2)
+    difficulty_remaining_blocks = int(diff_data.get("remainingBlocks", 0))
 
     # Fear and Greed
     fng_data = _fetch_json("https://api.alternative.me/fng/?limit=1") or {}
@@ -281,6 +349,12 @@ def get_onchain_and_sentiment() -> Dict[str, Any]:
         "mempool_fastest_fee": fastest_fee,
         "mempool_half_hour_fee": half_hour_fee,
         "mempool_minimum_fee": minimum_fee,
+        "hashrate_eh": cur_hr_eh,
+        "hashrate_ma30_eh": hashrate_ma30_eh,
+        "hashrate_ma60_eh": hashrate_ma60_eh,
+        "hash_ribbon_state": hash_ribbon_state,
+        "difficulty_change_est_pct": difficulty_change_est_pct,
+        "difficulty_remaining_blocks": difficulty_remaining_blocks,
         "fear_greed_val": fng_val,
         "fear_greed_label": fng_label,
         "stablecoin_mcap_usd": stable_mcap_usd,
@@ -288,35 +362,100 @@ def get_onchain_and_sentiment() -> Dict[str, Any]:
     }
 
 
-def get_recent_news(limit: int = 5) -> List[Dict[str, str]]:
-    """Fetches top crypto headlines via Cointelegraph RSS."""
-    req = urllib.request.Request("https://cointelegraph.com/rss", headers=HEADERS)
+def get_macro_and_cross_asset() -> Dict[str, Any]:
+    """
+    Fetches:
+    - BTC Dominance % (CoinGecko Global)
+    - Gold (PAXG/USDT) Price & 24h %
+    - ETH/BTC Ratio & 24h %
+    - DXY Dollar Index Proxy (-EUR/USDT 24h change)
+    - Overall Macro Regime
+    """
+    # BTC Dominance
+    cg_global = _fetch_json("https://api.coingecko.com/api/v3/global", timeout=5) or {}
+    btc_dominance_pct = round(float(cg_global.get("data", {}).get("market_cap_percentage", {}).get("btc", 59.0)), 2)
+
+    # Gold (PAXG)
+    paxg_data = _fetch_json("https://api.binance.com/api/v3/ticker/24hr?symbol=PAXGUSDT", timeout=5) or {}
+    gold_price = float(paxg_data.get("lastPrice", 0.0))
+    gold_change_24h_pct = float(paxg_data.get("priceChangePercent", 0.0))
+
+    # ETH/BTC Ratio
+    ethbtc_data = _fetch_json("https://api.binance.com/api/v3/ticker/24hr?symbol=ETHBTC", timeout=5) or {}
+    eth_btc_ratio = float(ethbtc_data.get("lastPrice", 0.0))
+    eth_btc_change_24h_pct = float(ethbtc_data.get("priceChangePercent", 0.0))
+
+    # DXY Proxy via EUR/USDT inverse
+    eur_data = _fetch_json("https://api.binance.com/api/v3/ticker/24hr?symbol=EURUSDT", timeout=5) or {}
+    eur_change_pct = float(eur_data.get("priceChangePercent", 0.0))
+    dxy_proxy_change_24h_pct = round(-eur_change_pct, 2)
+
+    # Macro Regime Evaluation
+    if dxy_proxy_change_24h_pct > 0.35:
+        macro_regime = "STRONG_DOLLAR_HEADWIND"
+    elif dxy_proxy_change_24h_pct < -0.35:
+        macro_regime = "WEAK_DOLLAR_TAILWIND"
+    else:
+        macro_regime = "NEUTRAL_MACRO"
+
+    return {
+        "btc_dominance_pct": btc_dominance_pct,
+        "gold_price": gold_price,
+        "gold_change_24h_pct": gold_change_24h_pct,
+        "eth_btc_ratio": eth_btc_ratio,
+        "eth_btc_change_24h_pct": eth_btc_change_24h_pct,
+        "dxy_proxy_change_24h_pct": dxy_proxy_change_24h_pct,
+        "macro_regime": macro_regime
+    }
+
+
+def get_recent_news(limit: int = 6) -> List[Dict[str, str]]:
+    """
+    Fetches and filters BTC-focused headlines from Cointelegraph and CoinDesk.
+    Prioritizes stories concerning BTC, ETF, Fed/Macro, Miners, and Whales.
+    """
+    sources = [
+        ("https://cointelegraph.com/rss", "Cointelegraph"),
+        ("https://www.coindesk.com/arc/outboundfeeds/rss/", "CoinDesk")
+    ]
     news_items = []
-    try:
-        with urllib.request.urlopen(req, context=_SSL_CTX, timeout=6) as response:
-            xml_data = response.read()
-            root = ET.fromstring(xml_data)
-            for item in root.findall(".//item")[:limit]:
-                title = item.find("title").text if item.find("title") is not None else ""
-                link = item.find("link").text if item.find("link") is not None else ""
-                pub_date = item.find("pubDate").text if item.find("pubDate") is not None else ""
+    keywords = ["btc", "bitcoin", "etf", "fed", "macro", "miner", "hashrate", "whale", "sec", "inflow", "outflow", "rate"]
 
-                lower = title.lower()
-                sentiment = "NEUTRAL"
-                if any(w in lower for w in ["soar", "surge", "ath", "inflow", "rally", "bull", "record", "gain"]):
-                    sentiment = "BULLISH"
-                elif any(w in lower for w in ["drop", "dump", "crash", "outflow", "hack", "ban", "loss", "plunge"]):
-                    sentiment = "BEARISH"
+    for feed_url, source_name in sources:
+        try:
+            req = urllib.request.Request(feed_url, headers=HEADERS)
+            with urllib.request.urlopen(req, context=_SSL_CTX, timeout=5) as response:
+                xml_data = response.read()
+                root = ET.fromstring(xml_data)
+                for item in root.findall(".//item")[:10]:
+                    title = item.find("title").text if item.find("title") is not None else ""
+                    link = item.find("link").text if item.find("link") is not None else ""
+                    pub_date = item.find("pubDate").text if item.find("pubDate") is not None else ""
 
-                news_items.append({
-                    "title": title.strip(),
-                    "link": link.strip(),
-                    "published": pub_date.strip()[:25],
-                    "sentiment_hint": sentiment
-                })
-    except Exception as e:
-        logger.warning(f"Failed fetching news RSS: {e}")
-    return news_items
+                    lower = title.lower()
+                    # Check relevance
+                    is_btc_relevant = any(k in lower for k in keywords)
+
+                    sentiment = "NEUTRAL"
+                    if any(w in lower for w in ["soar", "surge", "ath", "inflow", "rally", "bull", "record", "gain", "accumulat"]):
+                        sentiment = "BULLISH"
+                    elif any(w in lower for w in ["drop", "dump", "crash", "outflow", "hack", "ban", "loss", "plunge", "reject"]):
+                        sentiment = "BEARISH"
+
+                    news_items.append({
+                        "title": title.strip(),
+                        "link": link.strip(),
+                        "published": pub_date.strip()[:25],
+                        "source": source_name,
+                        "sentiment_hint": sentiment,
+                        "priority": 1 if is_btc_relevant else 0
+                    })
+        except Exception as e:
+            logger.warning(f"Failed fetching news from {source_name}: {e}")
+
+    # Sort so priority (BTC/Macro relevant) news comes first
+    news_items.sort(key=lambda x: x["priority"], reverse=True)
+    return news_items[:limit]
 
 
 def get_klines(interval: str, limit: int = 250) -> List[Dict[str, float]]:
@@ -349,10 +488,11 @@ def get_btc_full_market_data() -> Dict[str, Any]:
     btc_price = spot["price"]
 
     cb = get_coinbase_premium(btc_price)
-    perps = get_binance_perps_data()
+    perps = get_binance_perps_data(btc_price)
     ob = get_orderbook_liquidity(btc_price)
     onchain = get_onchain_and_sentiment()
-    news = get_recent_news(limit=5)
+    macro = get_macro_and_cross_asset()
+    news = get_recent_news(limit=6)
 
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -361,19 +501,18 @@ def get_btc_full_market_data() -> Dict[str, Any]:
         "perps": perps,
         "orderbook": ob,
         "onchain": onchain,
+        "macro": macro,
         "news": news
     }
 
 
 if __name__ == "__main__":
-    print("Testing updated market_data.py...")
+    print("Testing upgraded market_data.py...")
     d = get_btc_full_market_data()
     print(f"BTC Spot Price: ${d['spot']['price']:,.2f}")
     print(f"24h Taker Buy Ratio: {d['spot']['taker_buy_ratio']*100:.2f}%")
-    print(f"Top Trader L/S Ratio: {d['perps']['top_trader_ls_ratio']}")
-    print(f"Orderbook Imbalance: {d['orderbook']['imbalance']}")
-    if d['orderbook']['major_bid_wall']:
-        print(f"Major Bid Support Wall: ${d['orderbook']['major_bid_wall']['price']:,.0f} ({d['orderbook']['major_bid_wall']['size_btc']} BTC, {d['orderbook']['major_bid_wall']['distance_pct']}%)")
-    if d['orderbook']['major_ask_wall']:
-        print(f"Major Ask Resistance Wall: ${d['orderbook']['major_ask_wall']['price']:,.0f} ({d['orderbook']['major_ask_wall']['size_btc']} BTC, {d['orderbook']['major_ask_wall']['distance_pct']}%)")
-    print(f"Stablecoin Mcap: ${d['onchain']['stablecoin_mcap_usd']/1e9:.2f}B (7d Flow: {d['onchain']['stablecoin_delta_7d_pct']:+.2f}%)")
+    print(f"Perp OI: ${d['perps']['open_interest_usd']/1e9:.2f}B | 4h: {d['perps']['oi_change_4h_pct']:+.2f}% | 24h: {d['perps']['oi_change_24h_pct']:+.2f}% | Basis: {d['perps']['perp_basis_pct']:+.4f}% | State: {d['perps']['leverage_state']}")
+    print(f"Hashrate: {d['onchain']['hashrate_eh']} EH/s (30d MA: {d['onchain']['hashrate_ma30_eh']} vs 60d MA: {d['onchain']['hashrate_ma60_eh']}) -> Hash Ribbon: {d['onchain']['hash_ribbon_state']}")
+    print(f"Diff Adj Est: {d['onchain']['difficulty_change_est_pct']:+.2f}% (Blocks: {d['onchain']['difficulty_remaining_blocks']})")
+    print(f"Macro: BTC Dominance: {d['macro']['btc_dominance_pct']}% | Gold: ${d['macro']['gold_price']:,.2f} | DXY Proxy: {d['macro']['dxy_proxy_change_24h_pct']:+.2f}% ({d['macro']['macro_regime']})")
+    print(f"News: {len(d['news'])} headlines fetched")

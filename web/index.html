@@ -40,6 +40,14 @@
         <span class="label">Top L/S</span>
         <span class="value" id="hdr-ls-ratio">1.00</span>
       </div>
+      <div class="stat-pill">
+        <span class="label">Session</span>
+        <span class="value" id="hdr-session">--</span>
+      </div>
+      <div class="stat-pill">
+        <span class="label">CME Gap</span>
+        <span class="value" id="hdr-cme-gap">0.00%</span>
+      </div>
       <button id="btn-refresh-all" class="btn btn-outline" title="Refresh Live Market Data">
         <span class="icon">↻</span> Refresh
       </button>
@@ -133,7 +141,133 @@
         </div>
       </div>
 
-      <!-- Middle Row: Multi-Timeframe Matrix & Orderbook Walls -->
+      <!-- Second Row: Hashrate Ribbons & Derivatives/OI Delta -->
+      <div class="grid-2col" style="margin-top: 1rem;">
+        <!-- Hashrate & Miner Ribbons -->
+        <div class="card">
+          <div class="card-header">
+            <h3>⛏️ Hashrate & Miner Capitulation Radar</h3>
+            <span class="tag">Mempool On-Chain</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">Hashrate (EH/s)</span>
+              <span class="metric-value highlight" id="radar-hashrate">0.0 EH/s</span>
+              <span class="metric-sub">Current Computational Power</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Hash Ribbon Status</span>
+              <span class="metric-value" id="radar-hash-ribbon"><span class="badge">ANALYZING</span></span>
+              <span class="metric-sub">30d vs 60d Miner SMA</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Next Diff Adjustment</span>
+              <span class="metric-value" id="radar-diff-est">0.00%</span>
+              <span class="metric-sub">Mining Difficulty Est</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Miner Capitulation Guard</span>
+              <span class="metric-value" id="radar-miner-guard" style="font-size: 0.85rem; color: var(--text-main);">Safe</span>
+              <span class="metric-sub">No Miner Capitulation</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Derivatives & Leverage Flushes -->
+        <div class="card">
+          <div class="card-header">
+            <h3>📈 Derivatives, Open Interest & Basis</h3>
+            <span class="tag">Binance Perps</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">Open Interest (USD)</span>
+              <span class="metric-value" id="radar-oi-usd">$0.00B</span>
+              <span class="metric-sub">Total Contract Notional</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">24h OI Delta</span>
+              <span class="metric-value highlight" id="radar-oi-24h">0.00%</span>
+              <span class="metric-sub" id="radar-oi-4h">4h: 0.00%</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Perp-to-Spot Basis</span>
+              <span class="metric-value" id="radar-perp-basis">0.000%</span>
+              <span class="metric-sub">Perp vs Spot Spread</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Leverage Regime</span>
+              <span class="metric-value" id="radar-leverage-regime"><span class="badge">NORMAL</span></span>
+              <span class="metric-sub">Flush & Overheat Guard</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Third Row: Macro Correlations & Global Session/CME Gap -->
+      <div class="grid-2col" style="margin-top: 1rem;">
+        <!-- Macro & Cross-Asset -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🌐 Macro & Cross-Asset Radar</h3>
+            <span class="tag">Global Regime</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">BTC Dominance (BTC.D)</span>
+              <span class="metric-value highlight" id="radar-btc-dom">0.00%</span>
+              <span class="metric-sub">Market Cap Share</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Gold (PAXG / USD)</span>
+              <span class="metric-value" id="radar-gold-paxg">$0,000</span>
+              <span class="metric-sub" id="radar-gold-change">24h: 0.00%</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">DXY Dollar Index Proxy</span>
+              <span class="metric-value" id="radar-dxy-proxy">0.00%</span>
+              <span class="metric-sub">UUP Inverse Proxy</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Macro Regime</span>
+              <span class="metric-value" id="radar-macro-regime"><span class="badge">NEUTRAL</span></span>
+              <span class="metric-sub" id="radar-eth-btc">ETH/BTC: 0.0000</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Global Session & CME Gap -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🕒 Global Session & CME Futures Gap</h3>
+            <span class="tag">Timing & Traps</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">Active Market Session</span>
+              <span class="metric-value highlight" id="radar-active-session">--</span>
+              <span class="metric-sub" id="radar-session-desc">Session Hours & Dynamics</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">CME Friday Close</span>
+              <span class="metric-value" id="radar-cme-close">$0,000</span>
+              <span class="metric-sub">Futures Benchmark Level</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">CME Gap Delta</span>
+              <span class="metric-value" id="radar-cme-gap-val">0.00%</span>
+              <span class="metric-sub" id="radar-cme-gap-usd">$0.00 Gap</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">CME Magnet Status</span>
+              <span class="metric-value" id="radar-cme-magnet"><span class="badge">CLOSED</span></span>
+              <span class="metric-sub">Weekend Gap Fill Risk</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fourth Row: Multi-Timeframe Matrix & Orderbook Walls -->
       <div class="grid-2col" style="margin-top: 1rem;">
         <!-- Multi-Timeframe Matrix -->
         <div class="card">
@@ -148,13 +282,14 @@
                   <th>Timeframe</th>
                   <th>Trend Bias</th>
                   <th>RSI (14)</th>
+                  <th>RSI Div</th>
                   <th>VWAP</th>
                   <th>ATR (14)</th>
                   <th>Bollinger</th>
                 </tr>
               </thead>
               <tbody id="tf-table-body">
-                <tr><td colspan="6" class="loading-td">Analyzing candles...</td></tr>
+                <tr><td colspan="7" class="loading-td">Analyzing candles...</td></tr>
               </tbody>
             </table>
           </div>
@@ -164,6 +299,7 @@
             <span>PDL: <strong id="lvl-pdl">$0</strong></span>
             <span>PWH: <strong id="lvl-pwh">$0</strong></span>
             <span>PWL: <strong id="lvl-pwl">$0</strong></span>
+            <span>CME: <strong id="lvl-cme">$0</strong></span>
           </div>
         </div>
 
