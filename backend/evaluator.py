@@ -6,20 +6,21 @@ Calculates:
 - MAE (Max Adverse Excursion - maximum drawdown while active)
 - MFE (Max Favorable Excursion - peak unrealized profit while active)
 - Automated Take-Profit (TP1, TP2) and Stop-Loss (SL) execution for Paper Trades
-- Flags closed trades with needs_postmortem = 1 for the Hermes learning loop
+- Active Position Guardian: Real-time risk alerts and partial profit taking advice for LIVE_SPOT
+- Updates Model Leaderboard registry on trade closure
 """
 
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Tuple
-from .database import get_db_connection, close_trade
+from .database import get_db_connection, _update_model_performance
 from .market_data import get_binance_spot_data
 
 
 def evaluate_open_trades() -> Dict[str, Any]:
     """
     Evaluates all active trades against the latest live BTC price.
-    Updates PnL, MAE, MFE, and executes automatic paper stops/targets.
+    Updates PnL, MAE, MFE, executes paper stops/targets, and generates Guardian alerts.
     """
     spot = get_binance_spot_data()
     current_price = spot["price"]
@@ -32,6 +33,7 @@ def evaluate_open_trades() -> Dict[str, Any]:
     open_trades = conn.execute("SELECT * FROM trades WHERE status = 'OPEN'").fetchall()
     updated_trades = []
     actions_taken = []
+    guardian_alerts = []
     pending_postmortems = []
 
     with conn:
@@ -43,6 +45,7 @@ def evaluate_open_trades() -> Dict[str, Any]:
             tp1 = t["tp1"]
             tp2 = t["tp2"]
             trade_type = t["trade_type"]
+            model_name = t["model_name"]
             mae = t["mae_pct"] or 0.0
             mfe = t["mfe_pct"] or 0.0
 
@@ -56,7 +59,25 @@ def evaluate_open_trades() -> Dict[str, Any]:
             if pnl_pct > mfe:
                 mfe = pnl_pct
 
-            # Check paper trade exit triggers
+            # ACTIVE POSITION GUARDIAN ADVISORY CHECKS
+            if current_price >= tp2:
+                guardian_alerts.append(
+                    f"🏆 GUARDIAN: Trade #{t_id} [{trade_type}] hit Target 2 (${tp2:,.0f}, +{pnl_pct}%). Close full position and bank profit!"
+                )
+            elif current_price >= tp1:
+                guardian_alerts.append(
+                    f"🎯 GUARDIAN: Trade #{t_id} [{trade_type}] reached Target 1 (${tp1:,.0f}, +{pnl_pct}%). Recommendation: Scale out 50% and move Stop-Loss to Breakeven (${entry:,.0f})."
+                )
+            elif current_price <= sl:
+                guardian_alerts.append(
+                    f"🛑 GUARDIAN ALERT: Trade #{t_id} [{trade_type}] breached Stop-Loss (${sl:,.0f}, {pnl_pct}%). Urgent Exit Required!"
+                )
+            elif pnl_pct <= -1.5:
+                guardian_alerts.append(
+                    f"⚠️ GUARDIAN WARNING: Trade #{t_id} [{trade_type}] drawdown reached {pnl_pct}%. Approaching SL (${sl:,.0f})."
+                )
+
+            # AUTOMATIC PAPER EXECUTION
             new_status = "OPEN"
             exit_price = None
 
@@ -69,12 +90,9 @@ def evaluate_open_trades() -> Dict[str, Any]:
                     new_status = "CLOSED_TP2"
                     exit_price = tp2
                     actions_taken.append(f"Trade #{t_id} (PAPER) Hit TP2 at ${tp2:,.2f} (+{pnl_pct}%)")
-                elif current_price >= tp1 and t["status"] == "OPEN":
-                    # We can notify or log TP1 hit
-                    actions_taken.append(f"Trade #{t_id} (PAPER) reached TP1 at ${tp1:,.2f} (+{pnl_pct}%)")
 
             if new_status != "OPEN":
-                # Close trade
+                # Close trade and update model registry stats
                 conn.execute("""
                     UPDATE trades SET
                         status = ?,
@@ -88,6 +106,7 @@ def evaluate_open_trades() -> Dict[str, Any]:
                         needs_postmortem = 1
                     WHERE id = ?
                 """, (new_status, now_iso, exit_price, exit_price, pnl_usd, pnl_pct, mae, mfe, t_id))
+                _update_model_performance(conn, model_name, pnl_usd, pnl_pct)
                 pending_postmortems.append(t_id)
             else:
                 # Update ongoing stats
@@ -105,7 +124,7 @@ def evaluate_open_trades() -> Dict[str, Any]:
                 "id": t_id,
                 "trade_type": trade_type,
                 "horizon": t["horizon"],
-                "model_name": t["model_name"],
+                "model_name": model_name,
                 "entry_price": entry,
                 "current_price": current_price,
                 "sl": sl,
@@ -118,7 +137,6 @@ def evaluate_open_trades() -> Dict[str, Any]:
                 "status": new_status
             })
 
-    # Also check any trades that currently need postmortem
     all_pending_pm = conn.execute("SELECT id, model_name, status, pnl_pct, pnl_usd FROM trades WHERE needs_postmortem = 1").fetchall()
     conn.close()
 
@@ -127,6 +145,7 @@ def evaluate_open_trades() -> Dict[str, Any]:
         "current_btc_price": current_price,
         "open_trades_count": len(updated_trades),
         "actions_taken": actions_taken,
+        "guardian_alerts": guardian_alerts,
         "trades": updated_trades,
         "pending_postmortems": [dict(p) for p in all_pending_pm]
     }
@@ -168,7 +187,6 @@ def get_trading_journal_summary() -> Dict[str, Any]:
     avg_win_pct = (sum(t["pnl_pct"] for t in wins) / win_count) if win_count > 0 else 0.0
     avg_loss_pct = (abs(sum(t["pnl_pct"] for t in losses)) / loss_count) if loss_count > 0 else 0.0
 
-    # Expectancy formula: (WinRate * AvgWin) - (LossRate * AvgLoss)
     win_rate_dec = win_count / total_closed
     loss_rate_dec = loss_count / total_closed
     expectancy_pct = round((win_rate_dec * avg_win_pct) - (loss_rate_dec * avg_loss_pct), 2)
@@ -189,8 +207,6 @@ def get_trading_journal_summary() -> Dict[str, Any]:
 
 
 if __name__ == "__main__":
-    print("Testing Evaluator...")
+    print("Testing Updated Evaluator...")
     res = evaluate_open_trades()
     print("Evaluator output:", res)
-    journal = get_trading_journal_summary()
-    print(f"Journal: {journal['total_trades']} closed trades, Win Rate: {journal['win_rate_pct']}%")

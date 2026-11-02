@@ -7,7 +7,6 @@ Provides REST API endpoints and serves the private local web terminal.
 
 import json
 import logging
-import mimetypes
 import os
 import sys
 from http import HTTPStatus
@@ -21,13 +20,14 @@ if BASE_DIR not in sys.path:
 
 from backend.database import (
     init_db, get_db_connection, save_signal, open_trade, close_trade,
-    add_postmortem, get_all_rules, set_rule_status, get_models_leaderboard
+    add_postmortem, get_all_rules, set_rule_status, get_models_leaderboard,
+    set_weight_component, add_custom_rule, reset_test_data
 )
 from backend.market_data import (
     get_btc_full_market_data, get_klines, get_binance_spot_data
 )
 from backend.indicators import (
-    analyze_timeframe, compute_confluence_scores
+    analyze_timeframe, compute_confluence_scores, get_key_structural_levels
 )
 from backend.evaluator import (
     evaluate_open_trades, get_trading_journal_summary
@@ -42,7 +42,6 @@ PORT = 8765
 
 class BTCHubRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        # Concise logging
         logger.info("%s - - [%s] %s" % (self.client_address[0], self.log_date_time_string(), format % args))
 
     def _send_json(self, data, status=HTTPStatus.OK):
@@ -74,7 +73,6 @@ class BTCHubRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        # Static assets
         if path == "/" or path == "/index.html":
             return self._serve_file(os.path.join(WEB_DIR, "index.html"), "text/html")
         elif path == "/styles.css":
@@ -82,21 +80,23 @@ class BTCHubRequestHandler(BaseHTTPRequestHandler):
         elif path == "/app.js":
             return self._serve_file(os.path.join(WEB_DIR, "app.js"), "application/javascript")
 
-        # API Endpoints
         elif path == "/api/snapshot":
             try:
                 market = get_btc_full_market_data()
+                # Use 250 candles to ensure accurate EMA 20, 50, and 200 calculations
                 tf_data = {
-                    "15m": analyze_timeframe(get_klines("15m", 40)),
-                    "1h": analyze_timeframe(get_klines("1h", 40)),
-                    "4h": analyze_timeframe(get_klines("4h", 40)),
-                    "1d": analyze_timeframe(get_klines("1d", 40)),
-                    "1w": analyze_timeframe(get_klines("1w", 40)),
+                    "15m": analyze_timeframe(get_klines("15m", 250)),
+                    "1h": analyze_timeframe(get_klines("1h", 250)),
+                    "4h": analyze_timeframe(get_klines("4h", 250)),
+                    "1d": analyze_timeframe(get_klines("1d", 250)),
+                    "1w": analyze_timeframe(get_klines("1w", 250)),
                 }
+                levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
                 intra_score, swing_score, details = compute_confluence_scores(tf_data, market)
                 return self._send_json({
                     "market": market,
                     "multi_tf": tf_data,
+                    "key_levels": levels,
                     "intraday_score": intra_score,
                     "swing_score": swing_score,
                     "score_details": details
@@ -134,20 +134,9 @@ class BTCHubRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(rules)
 
         elif path == "/api/telegram-preview":
-            from btc_cli import cmd_report
-            # Return current markdown text
-            spot = get_binance_spot_data()
-            market = get_btc_full_market_data()
-            tf_data = {
-                "15m": analyze_timeframe(get_klines("15m", 30)),
-                "1h": analyze_timeframe(get_klines("1h", 30)),
-                "4h": analyze_timeframe(get_klines("4h", 30)),
-                "1d": analyze_timeframe(get_klines("1d", 30)),
-            }
-            intra, swing, details = compute_confluence_scores(tf_data, market)
-            journal = get_trading_journal_summary()
-            msg = f"""🟠 *BTC SPOT INTELLIGENCE REPORT*\n💰 *Price:* ${spot['price']:,.2f}\n🏛 *Coinbase Premium:* {market['coinbase']['coinbase_premium_pct']:+.4f}%\n⚡ *Perp Funding:* {market['perps']['funding_rate_pct']:+.4f}%\n🎯 *Scores:* Intraday {intra:+.1f} | Swing {swing:+.1f}\n📈 *Trends:* 15m {tf_data['15m'].get('trend')}, 1h {tf_data['1h'].get('trend')}, 1D {tf_data['1d'].get('trend')}\n📓 *Win Rate:* {journal['win_rate_pct']}%"""
-            return self._send_json({"telegram_text": msg.strip()})
+            from btc_cli import format_telegram_report
+            text = format_telegram_report()
+            return self._send_json({"telegram_text": text})
 
         else:
             self.send_error(HTTPStatus.NOT_FOUND, "File or endpoint not found")
@@ -182,6 +171,18 @@ class BTCHubRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/rules/toggle":
                 set_rule_status(body["rule_key"], bool(body["is_active"]))
                 return self._send_json({"success": True})
+
+            elif path == "/api/rules/weight":
+                set_weight_component(body["horizon"], body["component"], int(body["weight"]))
+                return self._send_json({"success": True})
+
+            elif path == "/api/rules/add":
+                add_custom_rule(body["category"], body["rule_key"], body["description"], body.get("value_dict", {}))
+                return self._send_json({"success": True})
+
+            elif path == "/api/reset-test-data":
+                reset_test_data()
+                return self._send_json({"success": True, "message": "All test trades and signals reset."})
 
             else:
                 self.send_error(HTTPStatus.NOT_FOUND, "API endpoint not found")

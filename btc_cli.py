@@ -5,7 +5,7 @@ Allows Hermes (using Gemini Flash, Claude, etc.) to:
 - Get ~400-token full market briefs (Multi-TF, Coinbase Premium, Orderbook, On-chain, Active Rules)
 - Generate Intraday and Swing signals
 - Manage Paper & Live Spot trades
-- Evaluate live performance in real-time
+- Evaluate live performance in real-time with Active Position Guardian
 - Conduct Post-Mortem trade reviews and execute self-improving Course Corrections
 - Generate Telegram-formatted reports
 """
@@ -17,7 +17,6 @@ import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
-# Ensure parent directory is in sys.path
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -25,13 +24,14 @@ if BASE_DIR not in sys.path:
 from backend.database import (
     init_db, save_snapshot, save_signal, open_trade, close_trade,
     add_postmortem, get_active_rules, get_all_rules, set_rule_status,
-    get_models_leaderboard, get_db_connection
+    get_models_leaderboard, get_db_connection, set_weight_component,
+    add_custom_rule, reset_test_data
 )
 from backend.market_data import (
     get_btc_full_market_data, get_klines, get_binance_spot_data
 )
 from backend.indicators import (
-    analyze_timeframe, compute_confluence_scores
+    analyze_timeframe, compute_confluence_scores, get_key_structural_levels
 )
 from backend.evaluator import (
     evaluate_open_trades, get_trading_journal_summary
@@ -48,18 +48,17 @@ def cmd_brief(args):
     onchain = market["onchain"]
     news = market["news"]
 
-    # Multi-timeframe analysis
+    # 250 candles to ensure accurate EMA 20, 50, and 200 calculations
     tf_data = {
-        "15m": analyze_timeframe(get_klines("15m", 50)),
-        "1h": analyze_timeframe(get_klines("1h", 50)),
-        "4h": analyze_timeframe(get_klines("4h", 50)),
-        "1d": analyze_timeframe(get_klines("1d", 50)),
-        "1w": analyze_timeframe(get_klines("1w", 50)),
+        "15m": analyze_timeframe(get_klines("15m", 250)),
+        "1h": analyze_timeframe(get_klines("1h", 250)),
+        "4h": analyze_timeframe(get_klines("4h", 250)),
+        "1d": analyze_timeframe(get_klines("1d", 250)),
+        "1w": analyze_timeframe(get_klines("1w", 250)),
     }
-
+    levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
     intra_score, swing_score, score_details = compute_confluence_scores(tf_data, market)
 
-    # Save snapshot to DB
     snapshot_payload = {
         "timestamp": market["timestamp"],
         "price": spot["price"],
@@ -76,18 +75,18 @@ def cmd_brief(args):
         "raw_data": {
             "cb_regime": cb["regime"],
             "funding_state": perps["funding_state"],
+            "top_trader_ls": perps.get("top_trader_ls_ratio"),
             "major_bid_wall": ob.get("major_bid_wall"),
             "major_ask_wall": ob.get("major_ask_wall"),
-            "tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "atr": v.get("atr")} for k, v in tf_data.items()}
+            "key_levels": levels,
+            "tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "atr": v.get("atr"), "vwap": v.get("vwap")} for k, v in tf_data.items()}
         }
     }
     snapshot_id = save_snapshot(snapshot_payload)
 
-    # Fetch active learned rules to keep Hermes aligned with past lessons
     active_rules = get_active_rules()
     learned_rules = [r for r in active_rules if r["category"] == "LEARNED_RULE"]
 
-    # Fetch open trades
     conn = get_db_connection()
     open_trades = conn.execute("SELECT id, trade_type, horizon, model_name, entry_price, current_price, pnl_pct, stop_loss, tp1 FROM trades WHERE status = 'OPEN'").fetchall()
     pending_pms = conn.execute("SELECT id, model_name, status, pnl_pct FROM trades WHERE needs_postmortem = 1").fetchall()
@@ -101,16 +100,19 @@ def cmd_brief(args):
             "coinbase_regime": cb["regime"],
             "funding_rate_pct": perps["funding_rate_pct"],
             "funding_state": perps["funding_state"],
+            "top_trader_ls": perps.get("top_trader_ls_ratio"),
             "orderbook_imbalance": ob["imbalance"],
             "major_bid_wall": ob.get("major_bid_wall"),
             "major_ask_wall": ob.get("major_ask_wall"),
+            "key_levels": levels,
             "fear_greed": f"{onchain['fear_greed_val']} ({onchain['fear_greed_label']})",
             "mempool_fastest_fee": onchain["mempool_fastest_fee"],
+            "stablecoin_7d_flow": f"{onchain['stablecoin_delta_7d_pct']:+.2f}%",
             "scores": {
                 "intraday": intra_score,
                 "swing": swing_score
             },
-            "multi_tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "atr": v.get("atr")} for k, v in tf_data.items()},
+            "multi_tf": {k: {"trend": v.get("trend"), "rsi": v.get("rsi"), "atr": v.get("atr"), "vwap": v.get("vwap")} for k, v in tf_data.items()},
             "news": [n["title"] for n in news[:3]],
             "active_learned_rules": [r["description"] for r in learned_rules],
             "open_trades_count": len(open_trades),
@@ -119,11 +121,10 @@ def cmd_brief(args):
         print(json.dumps(output, indent=2))
         return
 
-    # Default: Ultra-compact, token-efficient text format for Hermes LLM context
     print(f"=== BTC 360° INTELLIGENCE BRIEF [ID:{snapshot_id}] ===")
-    print(f"• Price: ${spot['price']:,.2f} (24h: {spot['price_change_pct_24h']:+.2f}%) | Taker CVD Buy: {spot['taker_buy_ratio']*100:.1f}%")
+    print(f"• Price: ${spot['price']:,.2f} (24h: {spot['price_change_pct_24h']:+.2f}%) | 24h Taker CVD Buy: {spot['taker_buy_ratio']*100:.1f}%")
     print(f"• Coinbase Premium: {cb['coinbase_premium_pct']:+.4f}% [{cb['regime']}]")
-    print(f"• Perp Funding: {perps['funding_rate_pct']:+.4f}% [{perps['funding_state']}] | OI: ${perps['open_interest_usd']/1e9:.2f}B")
+    print(f"• Perp Funding: {perps['funding_rate_pct']:+.4f}% [{perps['funding_state']}] | Top Trader L/S: {perps.get('top_trader_ls_ratio', 1.0)}")
     print(f"• Orderbook Imbalance: {ob['imbalance']:+.3f} (Bids: {ob['total_bid_btc']} BTC / Asks: {ob['total_ask_btc']} BTC)")
     if ob.get("major_bid_wall"):
         w = ob["major_bid_wall"]
@@ -131,11 +132,13 @@ def cmd_brief(args):
     if ob.get("major_ask_wall"):
         w = ob["major_ask_wall"]
         print(f"  └ Key Resistance Wall: ${w['price']:,.0f} ({w['size_btc']} BTC, {w['distance_pct']:+.2f}%)")
-    print(f"• On-Chain: Mempool {onchain['mempool_fastest_fee']} sat/vB | Sentiment: {onchain['fear_greed_val']}/100 ({onchain['fear_greed_label']})")
+    print(f"• Key Levels: PDH ${levels['pdh']:,.0f} | PDL ${levels['pdl']:,.0f} | PWH ${levels['pwh']:,.0f} | PWL ${levels['pwl']:,.0f}")
+    print(f"• On-Chain: Mempool {onchain['mempool_fastest_fee']} sat/vB | Stablecoin 7d Flow: {onchain['stablecoin_delta_7d_pct']:+.2f}% | Sentiment: {onchain['fear_greed_val']}/100 ({onchain['fear_greed_label']})")
+
     print("\n--- MULTI-TIMEFRAME MATRIX ---")
     for tf_key in ["15m", "1h", "4h", "1d", "1w"]:
         d = tf_data.get(tf_key, {})
-        print(f"[{tf_key:>3}] Trend: {d.get('trend','N/A'):<14} | RSI: {d.get('rsi',0):<5.1f} | ATR: ${d.get('atr',0):<6.0f}")
+        print(f"[{tf_key:>3}] Trend: {d.get('trend','N/A'):<15} | RSI: {d.get('rsi',0):<5.1f} | VWAP: ${d.get('vwap',0):<7.0f} | ATR: ${d.get('atr',0):<6.0f}")
 
     print("\n--- DETERMINISTIC QUANT CONFLUENCE SCORES ---")
     print(f"• INTRADAY SCORE: {intra_score:+.1f} / 100 [{score_details['intraday']['bias']}]")
@@ -162,7 +165,6 @@ def cmd_brief(args):
 
 def cmd_signal_add(args):
     """Adds a new model-generated trade signal."""
-    # Check minimum Risk:Reward
     entry = float(args.entry)
     sl = float(args.sl)
     tp1 = float(args.tp1)
@@ -226,17 +228,22 @@ def cmd_evaluate(args):
     print(f"Current BTC Spot Price: ${res['current_btc_price']:,.2f}")
     print(f"Active Trades: {res['open_trades_count']}")
 
-    if res["actions_taken"]:
+    if res.get("guardian_alerts"):
+        print("\n--- 🛡 ACTIVE POSITION GUARDIAN ALERTS ---")
+        for g in res["guardian_alerts"]:
+            print(g)
+
+    if res.get("actions_taken"):
         print("\n--- TRIGGER EVENTS ---")
         for a in res["actions_taken"]:
             print(f"⚡ {a}")
 
-    if res["trades"]:
+    if res.get("trades"):
         print("\n--- TRADE STATUSES ---")
         for t in res["trades"]:
             print(f"#{t['id']} [{t['trade_type']}|{t['horizon']}] PnL: ${t['pnl_usd']:+,.2f} ({t['pnl_pct']:+.2f}%) | Peak (MFE): +{t['mfe_pct']:.2f}% | Max Dip (MAE): {t['mae_pct']:.2f}% | Status: {t['status']}")
 
-    if res["pending_postmortems"]:
+    if res.get("pending_postmortems"):
         print("\n--- PENDING POST-MORTEMS ---")
         for p in res["pending_postmortems"]:
             print(f"Trade #{p['id']} [{p['model_name']}] ended with {p['status']} ({p['pnl_pct']:+.2f}%) -> Needs Post-Mortem")
@@ -297,45 +304,82 @@ def cmd_course(args):
     elif args.subcommand == "toggle":
         set_rule_status(args.key, args.state == "on")
         print(f"Rule '{args.key}' set to: {args.state.upper()}")
+    elif args.subcommand == "set-weight":
+        set_weight_component(args.horizon, args.component, int(args.weight))
+        print(f"Updated {args.horizon} weight: {args.component} = {args.weight}")
+    elif args.subcommand == "add-rule":
+        val_dict = json.loads(args.value) if args.value.startswith("{") else {"rule": args.value}
+        add_custom_rule(args.category, args.key, args.description, val_dict)
+        print(f"Custom Rule '{args.key}' added successfully.")
 
 
-def cmd_report(args):
-    """Generates a Telegram-ready message."""
+def cmd_reset_test_data(args):
+    """Resets all test trades, signals, and leaderboard metrics."""
+    reset_test_data()
+    print("🧹 All test trades, signals, and leaderboard stats have been reset to a clean state.")
+
+
+def format_telegram_report() -> str:
+    """Constructs a comprehensive, clean Telegram Markdown report."""
     spot = get_binance_spot_data()
     market = get_btc_full_market_data()
     tf_data = {
-        "15m": analyze_timeframe(get_klines("15m", 30)),
-        "1h": analyze_timeframe(get_klines("1h", 30)),
-        "4h": analyze_timeframe(get_klines("4h", 30)),
-        "1d": analyze_timeframe(get_klines("1d", 30)),
+        "15m": analyze_timeframe(get_klines("15m", 250)),
+        "1h": analyze_timeframe(get_klines("1h", 250)),
+        "4h": analyze_timeframe(get_klines("4h", 250)),
+        "1d": analyze_timeframe(get_klines("1d", 250)),
+        "1w": analyze_timeframe(get_klines("1w", 250)),
     }
+    levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
     intra, swing, details = compute_confluence_scores(tf_data, market)
     journal = get_trading_journal_summary()
+    eval_res = evaluate_open_trades()
 
     tg_msg = f"""
 🟠 *BTC SPOT INTELLIGENCE REPORT*
 📅 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}
 
 💰 *Spot Price:* `${spot['price']:,.2f}` (24h: `{spot['price_change_pct_24h']:+.2f}%`)
+🎯 *24h Taker CVD Buy:* `{spot['taker_buy_ratio']*100:.1f}%`
 🏛 *Coinbase Premium:* `{market['coinbase']['coinbase_premium_pct']:+.4f}%` ({market['coinbase']['regime']})
 ⚡ *Perp Funding:* `{market['perps']['funding_rate_pct']:+.4f}%` ({market['perps']['funding_state']})
+👥 *Top Trader L/S:* `{market['perps'].get('top_trader_ls_ratio', 1.0)}`
 🧱 *Orderbook Imbalance:* `{market['orderbook']['imbalance']:+.3f}`
 📊 *Sentiment:* `{market['onchain']['fear_greed_val']}/100` ({market['onchain']['fear_greed_label']})
+💧 *Stablecoin 7d Flow:* `{market['onchain']['stablecoin_delta_7d_pct']:+.2f}%`
 
 🎯 *Confluence Scores:*
 • *Intraday (15m/1h):* `{intra:+.1f}` [{details['intraday']['bias']}]
 • *Swing (4h/1D):* `{swing:+.1f}` [{details['swing']['bias']}]
 
 📈 *Multi-TF Trends:*
-• 15m: `{tf_data['15m'].get('trend')}` (RSI: `{tf_data['15m'].get('rsi')}`)
-• 1h:  `{tf_data['1h'].get('trend')}` (RSI: `{tf_data['1h'].get('rsi')}`)
+• 15m: `{tf_data['15m'].get('trend')}` (RSI: `{tf_data['15m'].get('rsi')}`, VWAP: `${tf_data['15m'].get('vwap'):,.0f}`)
+• 1h:  `{tf_data['1h'].get('trend')}` (RSI: `{tf_data['1h'].get('rsi')}`, VWAP: `${tf_data['1h'].get('vwap'):,.0f}`)
 • 4h:  `{tf_data['4h'].get('trend')}` (RSI: `{tf_data['4h'].get('rsi')}`)
 • 1D:  `{tf_data['1d'].get('trend')}` (RSI: `{tf_data['1d'].get('rsi')}`)
+• 1W:  `{tf_data['1w'].get('trend')}` (RSI: `{tf_data['1w'].get('rsi')}`)
 
-📓 *Journal Stats:*
-• Win Rate: `{journal['win_rate_pct']}%` | PnL: `${journal['total_pnl_usd']:+,.2f}`
+🧱 *Key Levels:*
+• PDH: `${levels['pdh']:,.0f}` | PDL: `${levels['pdl']:,.0f}`
+• PWH: `${levels['pwh']:,.0f}` | PWL: `${levels['pwl']:,.0f}`
 """
-    print(tg_msg.strip())
+
+    if eval_res.get("guardian_alerts"):
+        tg_msg += "\n🛡 *Active Guardian Alerts:*\n"
+        for alert in eval_res["guardian_alerts"][:3]:
+            tg_msg += f"• {alert}\n"
+
+    tg_msg += f"""
+📓 *Journal Stats:*
+• Win Rate: `{journal['win_rate_pct']}%` | PnL: `${journal['total_pnl_usd']:+,.2f}` | Closed: `{journal['total_trades']}`
+"""
+    return tg_msg.strip()
+
+
+def cmd_report(args):
+    """Generates a Telegram-ready report and prints it."""
+    msg = format_telegram_report()
+    print(msg)
 
 
 def main():
@@ -349,7 +393,7 @@ def main():
     p_brief.add_argument("--mode", choices=["all", "intraday", "swing"], default="all", help="Analysis mode")
     p_brief.set_defaults(func=cmd_brief)
 
-    # signal add
+    # signal
     p_sig = subparsers.add_parser("signal", help="Signal management")
     sig_subs = p_sig.add_subparsers(dest="subcommand", required=True)
     p_sig_add = sig_subs.add_parser("add", help="Add new signal")
@@ -401,9 +445,9 @@ def main():
     p_pm.add_argument("--worked", required=True)
     p_pm.add_argument("--failed", required=True)
     p_pm.add_argument("--cause", required=True, choices=[
-        "PREMATURE_ENTRY", "BAD_SL", "MISSED_FUNDING_SPIKE",
-        "IGNORED_ORDERBOOK_WALL", "FOMO_NEWS", "CHOPPY_REGIME",
-        "EXECUTION_SLIPPAGE", "PERFECT_CONFLUENCE", "OTHER"
+        "PERFECT_CONFLUENCE", "PREMATURE_ENTRY", "BAD_SL",
+        "MISSED_FUNDING_SPIKE", "IGNORED_ORDERBOOK_WALL", "FOMO_NEWS",
+        "CHOPPY_REGIME", "EXECUTION_SLIPPAGE", "OTHER"
     ])
     p_pm.add_argument("--lesson", required=True)
     p_pm.add_argument("--rule", default="")
@@ -417,10 +461,28 @@ def main():
     c_subs = p_course.add_subparsers(dest="subcommand", required=True)
     p_c_list = c_subs.add_parser("list", help="List strategy rules")
     p_c_list.set_defaults(func=cmd_course)
+
     p_c_tog = c_subs.add_parser("toggle", help="Toggle rule state")
     p_c_tog.add_argument("--key", required=True)
     p_c_tog.add_argument("--state", required=True, choices=["on", "off"])
     p_c_tog.set_defaults(func=cmd_course)
+
+    p_c_weight = c_subs.add_parser("set-weight", help="Set weight for component")
+    p_c_weight.add_argument("--horizon", required=True, choices=["intraday", "swing"])
+    p_c_weight.add_argument("--component", required=True)
+    p_c_weight.add_argument("--weight", required=True, type=int)
+    p_c_weight.set_defaults(func=cmd_course)
+
+    p_c_add = c_subs.add_parser("add-rule", help="Add custom rule")
+    p_c_add.add_argument("--category", required=True, choices=["WEIGHT", "FILTER", "GUARDRAIL", "LEARNED_RULE"])
+    p_c_add.add_argument("--key", required=True)
+    p_c_add.add_argument("--description", required=True)
+    p_c_add.add_argument("--value", required=True)
+    p_c_add.set_defaults(func=cmd_course)
+
+    # reset-test-data
+    p_reset = subparsers.add_parser("reset-test-data", help="Reset all test trades & signals")
+    p_reset.set_defaults(func=cmd_reset_test_data)
 
     # report
     p_rep = subparsers.add_parser("report", help="Generate Telegram-ready report")

@@ -6,6 +6,7 @@ Computes:
 - MACD (12, 26, 9)
 - ATR (14) for dynamic Stop-Loss / Take-Profit sizing
 - Bollinger Bands & Volatility Squeeze detection
+- VWAP (Session Volume-Weighted Average Price)
 - PDH/PDL (Previous Day High/Low) and PWH/PWL (Previous Week High/Low)
 - Deterministic Intraday Confluence Score (-100 to +100)
 - Deterministic Swing Confluence Score (-100 to +100)
@@ -19,13 +20,20 @@ from .database import get_active_rules
 
 def calculate_ema(prices: List[float], period: int) -> List[float]:
     """Calculates Exponential Moving Average series."""
+    if not prices:
+        return []
     if len(prices) < period:
-        return [prices[-1]] * len(prices) if prices else []
+        # Fallback to simple moving average or initial price
+        avg = sum(prices) / len(prices)
+        return [avg] * len(prices)
+
     multiplier = 2.0 / (period + 1.0)
+    # Start with SMA of first period elements
     ema = [sum(prices[:period]) / period]
     for p in prices[period:]:
         ema.append((p - ema[-1]) * multiplier + ema[-1])
-    # Pad beginning
+
+    # Pad the beginning so the length matches prices
     pad = [ema[0]] * (period - 1)
     return pad + ema
 
@@ -77,7 +85,7 @@ def calculate_macd(prices: List[float], fast: int = 12, slow: int = 26, signal: 
 def calculate_atr(candles: List[Dict[str, float]], period: int = 14) -> float:
     """Calculates Average True Range (ATR)."""
     if len(candles) < period + 1:
-        return candles[-1]["high"] - candles[-1]["low"] if candles else 500.0
+        return round(candles[-1]["high"] - candles[-1]["low"], 2) if candles else 500.0
 
     tr_list = []
     for i in range(1, len(candles)):
@@ -111,8 +119,6 @@ def calculate_bollinger_bands(prices: List[float], period: int = 20, mult: float
     upper = middle + (std_dev * mult)
     lower = middle - (std_dev * mult)
     bandwidth_pct = round(((upper - lower) / middle) * 100.0, 2) if middle > 0 else 0.0
-
-    # Volatility squeeze indicator (bandwidth compressed to low percentile)
     squeeze = bandwidth_pct < 2.5
 
     return {
@@ -122,6 +128,20 @@ def calculate_bollinger_bands(prices: List[float], period: int = 20, mult: float
         "bandwidth_pct": bandwidth_pct,
         "squeeze": squeeze
     }
+
+
+def calculate_vwap(candles: List[Dict[str, float]]) -> float:
+    """Calculates Volume Weighted Average Price (VWAP)."""
+    if not candles:
+        return 0.0
+    cum_vol = 0.0
+    cum_pv = 0.0
+    for c in candles:
+        typical_price = (c["high"] + c["low"] + c["close"]) / 3.0
+        v = c["volume"]
+        cum_pv += typical_price * v
+        cum_vol += v
+    return round(cum_pv / cum_vol, 2) if cum_vol > 0 else candles[-1]["close"]
 
 
 def analyze_timeframe(candles: List[Dict[str, float]]) -> Dict[str, Any]:
@@ -134,20 +154,21 @@ def analyze_timeframe(candles: List[Dict[str, float]]) -> Dict[str, Any]:
 
     ema20 = calculate_ema(closes, 20)[-1]
     ema50 = calculate_ema(closes, 50)[-1]
-    ema200 = calculate_ema(closes, 200)[-1] if len(closes) >= 200 else calculate_ema(closes, len(closes))[-1]
+    ema200 = calculate_ema(closes, 200)[-1] if len(closes) >= 200 else ema50
 
     rsi = calculate_rsi(closes, 14)
     macd = calculate_macd(closes)
     atr = calculate_atr(candles, 14)
     bb = calculate_bollinger_bands(closes, 20)
+    vwap = calculate_vwap(candles[-30:])  # recent session vwap
 
-    # Trend evaluation
+    # Trend evaluation with proper hierarchy
     if current_price > ema20 > ema50:
-        trend = "STRONG_BULLISH"
+        trend = "STRONG_BULLISH" if current_price > ema200 else "BULLISH"
+    elif current_price < ema20 < ema50:
+        trend = "STRONG_BEARISH" if current_price < ema200 else "BEARISH"
     elif current_price > ema50:
         trend = "BULLISH"
-    elif current_price < ema20 < ema50:
-        trend = "STRONG_BEARISH"
     elif current_price < ema50:
         trend = "BEARISH"
     else:
@@ -162,7 +183,33 @@ def analyze_timeframe(candles: List[Dict[str, float]]) -> Dict[str, Any]:
         "rsi": rsi,
         "macd": macd,
         "atr": atr,
-        "bollinger": bb
+        "bollinger": bb,
+        "vwap": vwap
+    }
+
+
+def get_key_structural_levels(daily_candles: List[Dict[str, float]], weekly_candles: List[Dict[str, float]]) -> Dict[str, float]:
+    """Computes Previous Day High/Low (PDH/PDL) and Previous Week High/Low (PWH/PWL)."""
+    pdh = 0.0
+    pdl = 0.0
+    pwh = 0.0
+    pwl = 0.0
+
+    if len(daily_candles) >= 2:
+        prev_day = daily_candles[-2]
+        pdh = prev_day["high"]
+        pdl = prev_day["low"]
+
+    if len(weekly_candles) >= 2:
+        prev_week = weekly_candles[-2]
+        pwh = prev_week["high"]
+        pwl = prev_week["low"]
+
+    return {
+        "pdh": round(pdh, 2),
+        "pdl": round(pdl, 2),
+        "pwh": round(pwh, 2),
+        "pwl": round(pwl, 2)
     }
 
 
@@ -172,7 +219,7 @@ def compute_confluence_scores(
 ) -> Tuple[float, float, Dict[str, Any]]:
     """
     Computes Deterministic Intraday (-100 to +100) and Swing (-100 to +100) scores
-    using weights from dynamic strategy_rules in the database.
+    using dynamic weights from strategy_rules.
     """
     rules = {r["rule_key"]: json.loads(r["value_json"]) for r in get_active_rules()}
     intraday_weights = rules.get("intraday_weights", {
@@ -192,20 +239,24 @@ def compute_confluence_scores(
     tf15m = tf_data.get("15m", {})
     tf1h = tf_data.get("1h", {})
     trend_val = 0.0
-    if tf15m.get("trend") in ["STRONG_BULLISH", "BULLISH"] and tf1h.get("trend") in ["STRONG_BULLISH", "BULLISH"]:
+    if "BULLISH" in tf15m.get("trend", "") and "BULLISH" in tf1h.get("trend", ""):
         trend_val = 1.0
-    elif tf15m.get("trend") in ["STRONG_BEARISH", "BEARISH"] and tf1h.get("trend") in ["STRONG_BEARISH", "BEARISH"]:
+    elif "BEARISH" in tf15m.get("trend", "") and "BEARISH" in tf1h.get("trend", ""):
         trend_val = -1.0
+    elif "BULLISH" in tf15m.get("trend", ""):
+        trend_val = 0.5
+    elif "BEARISH" in tf15m.get("trend", ""):
+        trend_val = -0.5
     intra_score += trend_val * intraday_weights.get("ema_trend", 20)
 
     # RSI component (15m + 1h)
     rsi15m = tf15m.get("rsi", 50)
     rsi_val = 0.0
-    if 45 <= rsi15m <= 65:  # Bullish healthy momentum zone
+    if 45 <= rsi15m <= 65:
         rsi_val = 0.5
-    elif rsi15m < 30:  # Oversold rebound potential
+    elif rsi15m < 30:
         rsi_val = 0.8
-    elif rsi15m > 70:  # Overbought exhaustion risk
+    elif rsi15m > 70:
         rsi_val = -0.8
     intra_score += rsi_val * intraday_weights.get("rsi_momentum", 15)
 
@@ -216,7 +267,7 @@ def compute_confluence_scores(
     intra_score += macd_val * intraday_weights.get("macd_divergence", 15)
 
     # Orderbook imbalance
-    imbalance = market_data.get("orderbook", {}).get("imbalance", 0.0)  # -1.0 to +1.0
+    imbalance = market_data.get("orderbook", {}).get("imbalance", 0.0)
     intra_score += imbalance * intraday_weights.get("orderbook_imbalance", 20)
 
     # Coinbase premium
@@ -224,10 +275,9 @@ def compute_confluence_scores(
     cb_val = max(-1.0, min(1.0, cb_prem / 0.05))
     intra_score += cb_val * intraday_weights.get("coinbase_premium", 15)
 
-    # Taker CVD ratio
-    taker_ratio = market_data.get("spot", {}).get("taker_buy_ratio", 0.5)
-    taker_val = (taker_ratio - 0.5) * 4.0  # e.g. 0.55 -> +0.20, 0.45 -> -0.20
-    taker_val = max(-1.0, min(1.0, taker_val))
+    # Taker CVD ratio (Aggressive spot buyers)
+    taker_ratio = market_data.get("spot", {}).get("taker_buy_ratio", 0.50)
+    taker_val = max(-1.0, min(1.0, (taker_ratio - 0.50) * 5.0))  # 0.52 -> +0.10, 0.56 -> +0.30
     intra_score += taker_val * intraday_weights.get("taker_cvd", 15)
 
     # --- 2. SWING SCORE CALCULATION (-100 to +100) ---
@@ -238,8 +288,8 @@ def compute_confluence_scores(
     tf1d = tf_data.get("1d", {})
     tf1w = tf_data.get("1w", {})
 
-    htf_bull_count = sum(1 for tf in [tf4h, tf1d, tf1w] if tf.get("trend") in ["STRONG_BULLISH", "BULLISH"])
-    htf_bear_count = sum(1 for tf in [tf4h, tf1d, tf1w] if tf.get("trend") in ["STRONG_BEARISH", "BEARISH"])
+    htf_bull_count = sum(1 for tf in [tf4h, tf1d, tf1w] if "BULLISH" in tf.get("trend", ""))
+    htf_bear_count = sum(1 for tf in [tf4h, tf1d, tf1w] if "BEARISH" in tf.get("trend", ""))
     htf_val = (htf_bull_count - htf_bear_count) / 3.0
     swing_score += htf_val * swing_weights.get("daily_weekly_trend", 25)
 
@@ -248,34 +298,39 @@ def compute_confluence_scores(
 
     # Funding & OI divergence (Spot loves neutral or negative funding, hates overheated longs)
     funding_pct = market_data.get("perps", {}).get("funding_rate_pct", 0.0)
-    if funding_pct <= 0.0:  # Shorts trapped, great for spot longs
+    if funding_pct <= 0.0:
         funding_val = 1.0
-    elif funding_pct < 0.015:  # Healthy
+    elif funding_pct < 0.015:
         funding_val = 0.5
-    elif funding_pct > 0.035:  # Overheated longs, flush imminent
+    elif funding_pct > 0.035:
         funding_val = -1.0
     else:
         funding_val = 0.0
     swing_score += funding_val * swing_weights.get("funding_oi_divergence", 20)
 
-    # On-chain Mempool activity (healthy network usage = +1, dormant = 0)
+    # On-chain Mempool activity
     fastest_fee = market_data.get("onchain", {}).get("mempool_fastest_fee", 2.0)
     mempool_val = 0.5 if fastest_fee >= 5 else 0.0
     swing_score += mempool_val * swing_weights.get("onchain_mempool_activity", 15)
 
+    # Stablecoin Liquidity (7d Net Flow)
+    stable_flow = market_data.get("onchain", {}).get("stablecoin_delta_7d_pct", 0.0)
+    stable_val = 1.0 if stable_flow > 0.3 else (-1.0 if stable_flow < -0.3 else 0.0)
+    swing_score += stable_val * swing_weights.get("stablecoin_liquidity", 10)
+
     # Fear & Greed contrarian signal
     fng = market_data.get("onchain", {}).get("fear_greed_val", 50)
-    if fng <= 25:  # Extreme Fear -> Historically best swing buy zone
+    if fng <= 25:
         fng_val = 1.0
-    elif fng <= 45:  # Fear
+    elif fng <= 45:
         fng_val = 0.5
-    elif fng >= 75:  # Extreme Greed -> Trim spot profits
+    elif fng >= 75:
         fng_val = -1.0
     else:
         fng_val = 0.0
     swing_score += fng_val * swing_weights.get("fear_greed_contrarian", 10)
 
-    # Clamp scores between -100.0 and +100.0
+    # Clamp scores
     intra_score = round(max(-100.0, min(100.0, intra_score)), 1)
     swing_score = round(max(-100.0, min(100.0, swing_score)), 1)
 
@@ -300,6 +355,7 @@ def compute_confluence_scores(
                 "coinbase_regime": round(cb_val, 2),
                 "funding_regime": round(funding_val, 2),
                 "mempool": round(mempool_val, 2),
+                "stablecoin_flow": round(stable_val, 2),
                 "fear_greed": round(fng_val, 2)
             }
         }
@@ -310,17 +366,20 @@ def compute_confluence_scores(
 
 if __name__ == "__main__":
     from .market_data import get_btc_full_market_data, get_klines
-    print("Testing Indicators & Confluence Engine...")
+    print("Testing Updated Indicators & Confluence Engine...")
     market = get_btc_full_market_data()
     tf_data = {
-        "15m": analyze_timeframe(get_klines("15m", 50)),
-        "1h": analyze_timeframe(get_klines("1h", 50)),
-        "4h": analyze_timeframe(get_klines("4h", 50)),
-        "1d": analyze_timeframe(get_klines("1d", 50)),
-        "1w": analyze_timeframe(get_klines("1w", 50)),
+        "15m": analyze_timeframe(get_klines("15m", 250)),
+        "1h": analyze_timeframe(get_klines("1h", 250)),
+        "4h": analyze_timeframe(get_klines("4h", 250)),
+        "1d": analyze_timeframe(get_klines("1d", 250)),
+        "1w": analyze_timeframe(get_klines("1w", 250)),
     }
+    levels = get_key_structural_levels(get_klines("1d", 10), get_klines("1w", 10))
     intra, swing, details = compute_confluence_scores(tf_data, market)
     print(f"Intraday Confluence Score: {intra} / 100 ({details['intraday']['bias']})")
     print(f"Swing Confluence Score: {swing} / 100 ({details['swing']['bias']})")
-    print(f"15m Trend: {tf_data['15m'].get('trend')}, RSI: {tf_data['15m'].get('rsi')}, ATR: ${tf_data['15m'].get('atr')}")
-    print(f"1D Trend: {tf_data['1d'].get('trend')}, RSI: {tf_data['1d'].get('rsi')}, ATR: ${tf_data['1d'].get('atr')}")
+    for tf in ["15m", "1h", "4h", "1d", "1w"]:
+        d = tf_data[tf]
+        print(f"[{tf:>3}] Trend: {d.get('trend')} | RSI: {d.get('rsi')} | VWAP: ${d.get('vwap')} | EMA20: ${d.get('ema20')} | EMA50: ${d.get('ema50')} | EMA200: ${d.get('ema200')}")
+    print(f"Key Structural Levels: PDH: ${levels['pdh']}, PDL: ${levels['pdl']}, PWH: ${levels['pwh']}, PWL: ${levels['pwl']}")

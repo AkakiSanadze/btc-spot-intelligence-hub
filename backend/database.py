@@ -133,7 +133,6 @@ def init_db():
 def _seed_default_rules(conn: sqlite3.Connection):
     now = datetime.now(timezone.utc).isoformat()
     default_rules = [
-        # Weights for Quant Scoring (-100 to +100)
         ("WEIGHT", "intraday_weights", "Component weights for Intraday Score",
          json.dumps({
              "ema_trend": 20,
@@ -152,14 +151,12 @@ def _seed_default_rules(conn: sqlite3.Connection):
              "stablecoin_liquidity": 10,
              "fear_greed_contrarian": 10
          })),
-        # Guardrail rules
         ("GUARDRAIL", "min_risk_reward", "Strict minimum Risk-to-Reward ratio for signals",
          json.dumps({"min_rr": 2.0})),
         ("GUARDRAIL", "max_daily_risk_pct", "Maximum capital risk allowed per day",
          json.dumps({"max_daily_drawdown_pct": 3.0})),
         ("FILTER", "min_confidence", "Minimum model confidence score to generate actionable signal",
          json.dumps({"intraday_min": 0.70, "swing_min": 0.75})),
-        # Initial Learned Rules / Course Corrections
         ("LEARNED_RULE", "rule_funding_guard", "Do not open long when Perp Funding Rate is > 0.04% (overleveraged longs trap)",
          json.dumps({"condition": "funding_rate_pct > 0.04", "action": "BLOCK_LONG", "reason": "High probability of long flush"}),
          1),
@@ -177,7 +174,6 @@ def _seed_default_rules(conn: sqlite3.Connection):
         """, (cat, key, desc, val, active, now, now))
 
 
-# Helper functions
 def save_snapshot(snapshot: Dict[str, Any]) -> int:
     conn = get_db_connection()
     with conn:
@@ -327,10 +323,8 @@ def add_postmortem(data: Dict[str, Any]) -> int:
         ))
         pm_id = cursor.lastrowid
 
-        # Mark trade as post-mortem completed
         conn.execute("UPDATE trades SET needs_postmortem = 0 WHERE id = ?", (data["trade_id"],))
 
-        # If a course correction rule is provided, persist it automatically in strategy_rules
         if data.get("course_correction_rule"):
             rule_key = f"pm_rule_trade_{data['trade_id']}"
             conn.execute("""
@@ -371,11 +365,49 @@ def set_rule_status(rule_key: str, is_active: bool):
     conn.close()
 
 
+def set_weight_component(horizon: str, component: str, weight: int):
+    """Updates a component weight in intraday_weights or swing_weights."""
+    rule_key = "intraday_weights" if horizon.lower() == "intraday" else "swing_weights"
+    conn = get_db_connection()
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        row = conn.execute("SELECT value_json FROM strategy_rules WHERE rule_key = ?", (rule_key,)).fetchone()
+        weights = json.loads(row["value_json"]) if row else {}
+        weights[component] = weight
+        conn.execute("UPDATE strategy_rules SET value_json = ?, updated_at = ? WHERE rule_key = ?",
+                     (json.dumps(weights), now, rule_key))
+    conn.close()
+
+
+def add_custom_rule(category: str, rule_key: str, description: str, value_dict: Dict[str, Any]):
+    """Adds or updates a custom strategy rule."""
+    conn = get_db_connection()
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO strategy_rules (category, rule_key, description, value_json, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 1, ?, ?)
+        """, (category.upper(), rule_key, description, json.dumps(value_dict), now, now))
+    conn.close()
+
+
 def get_models_leaderboard() -> List[Dict[str, Any]]:
     conn = get_db_connection()
     rows = conn.execute("SELECT * FROM models_registry ORDER BY total_pnl_usd DESC, win_rate_pct DESC").fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def reset_test_data():
+    """Wipes test trades and resets models registry to a clean 0 state."""
+    conn = get_db_connection()
+    with conn:
+        conn.execute("DELETE FROM postmortems;")
+        conn.execute("DELETE FROM trades;")
+        conn.execute("DELETE FROM signals;")
+        conn.execute("DELETE FROM models_registry;")
+        conn.execute("DELETE FROM strategy_rules WHERE rule_key LIKE 'pm_rule_trade_%';")
+    conn.close()
 
 
 def _increment_model_metric(conn: sqlite3.Connection, model_name: str, signal: bool = False, trade: bool = False):
@@ -402,7 +434,6 @@ def _update_model_performance(conn: sqlite3.Connection, model_name: str, pnl_usd
     """, (pnl_usd, model_name))
 
 
-# Initialize tables when module is loaded
 if __name__ == "__main__":
     init_db()
-    print("Database initialized successfully at:", DB_PATH)
+    print("Database ready at:", DB_PATH)

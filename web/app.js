@@ -4,18 +4,15 @@
 
 let currentSnapshot = null;
 
-// Initialize on DOM load
 document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
   setupDialogs();
   setupRefreshButtons();
   refreshAllData();
 
-  // Periodic polling every 30 seconds
   setInterval(refreshAllData, 30000);
 });
 
-// Setup Navigation Tabs
 function setupTabs() {
   const tabs = document.querySelectorAll(".tab-btn");
   tabs.forEach((tab) => {
@@ -32,7 +29,6 @@ function setupTabs() {
       const targetPane = document.getElementById(targetId);
       if (targetPane) targetPane.classList.add("active");
 
-      // Load tab-specific details
       if (targetId === "tab-signals") loadSignalsAndTrades();
       if (targetId === "tab-journal") loadJournal();
       if (targetId === "tab-leaderboard") loadLeaderboard();
@@ -42,13 +38,12 @@ function setupTabs() {
   });
 }
 
-// Setup Native Dialogs (following modern web guidance)
 function setupDialogs() {
   const signalModal = document.getElementById("modal-signal");
   const tradeModal = document.getElementById("modal-trade");
   const pmModal = document.getElementById("modal-postmortem");
+  const ruleModal = document.getElementById("modal-add-rule");
 
-  // Open buttons
   document.getElementById("btn-open-signal-dialog")?.addEventListener("click", () => {
     if (currentSnapshot?.market?.spot?.price) {
       document.getElementById("sig-entry").value = currentSnapshot.market.spot.price;
@@ -71,8 +66,12 @@ function setupDialogs() {
     tradeModal.showModal();
   });
 
-  // Modern Light-Dismiss fallback for Dialogs: checks pointer coordinates
-  [signalModal, tradeModal, pmModal].forEach((dialog) => {
+  document.getElementById("btn-open-rule-dialog")?.addEventListener("click", () => {
+    ruleModal.showModal();
+  });
+
+  // Modern Light-Dismiss fallback for Dialogs
+  [signalModal, tradeModal, pmModal, ruleModal].forEach((dialog) => {
     if (!dialog) return;
     let pressedOutside = false;
     const isOutside = (e) => {
@@ -88,7 +87,7 @@ function setupDialogs() {
     });
   });
 
-  // Forms submit handlers
+  // Forms
   document.getElementById("form-signal")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const payload = {
@@ -178,6 +177,31 @@ function setupDialogs() {
       alert("Failed logging post-mortem: " + err);
     }
   });
+
+  document.getElementById("form-add-rule")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = {
+      category: document.getElementById("rule-category").value,
+      rule_key: document.getElementById("rule-key").value.trim(),
+      description: document.getElementById("rule-desc").value.trim(),
+      value_dict: { rule: document.getElementById("rule-val").value.trim() }
+    };
+
+    try {
+      const res = await fetch("/api/rules/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.success) {
+        ruleModal.close();
+        loadRules();
+      }
+    } catch (err) {
+      alert("Failed adding rule: " + err);
+    }
+  });
 }
 
 function setupRefreshButtons() {
@@ -193,11 +217,38 @@ function setupRefreshButtons() {
       const data = await res.json();
       btn.innerText = "⚡ Evaluate Active Positions";
       loadSignalsAndTrades();
+
+      // Show Guardian Alerts if any
+      const banner = document.getElementById("guardian-alerts-banner");
+      const text = document.getElementById("guardian-alerts-text");
+      if (data.evaluation?.guardian_alerts?.length > 0) {
+        banner.style.display = "block";
+        text.innerHTML = data.evaluation.guardian_alerts.map((a) => `<div>${a}</div>`).join("");
+      } else {
+        banner.style.display = "none";
+      }
+
       if (data.evaluation?.actions_taken?.length > 0) {
-        alert("Events triggered:\n" + data.evaluation.actions_taken.join("\n"));
+        alert("Actions Taken:\n" + data.evaluation.actions_taken.join("\n"));
       }
     } catch (err) {
       alert("Evaluation failed: " + err);
+    }
+  });
+
+  document.getElementById("btn-reset-journal")?.addEventListener("click", async () => {
+    if (confirm("Are you sure you want to reset all test trades and signals? This will clear the journal to a fresh 0 state.")) {
+      try {
+        const res = await fetch("/api/reset-test-data", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const data = await res.json();
+        if (data.success) {
+          alert("Journal and test records successfully reset!");
+          loadJournal();
+          loadSignalsAndTrades();
+        }
+      } catch (err) {
+        alert("Reset failed: " + err);
+      }
     }
   });
 
@@ -210,13 +261,11 @@ function setupRefreshButtons() {
   });
 }
 
-// Master refresh
 async function refreshAllData() {
   await loadMarketSnapshot();
   await loadSignalsAndTrades();
 }
 
-// Load 360 Market Snapshot
 async function loadMarketSnapshot() {
   try {
     const res = await fetch("/api/snapshot");
@@ -228,6 +277,7 @@ async function loadMarketSnapshot() {
     const perps = data.market.perps;
     const ob = data.market.orderbook;
     const onchain = data.market.onchain;
+    const levels = data.key_levels;
 
     // Header stats
     const priceFormatted = `$${spot.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -242,6 +292,7 @@ async function loadMarketSnapshot() {
     cbRegimeBadge.className = `badge ${cb.coinbase_premium_pct > 0.01 ? "badge-bullish" : (cb.coinbase_premium_pct < -0.01 ? "badge-bearish" : "")}`;
 
     document.getElementById("hdr-funding").innerText = `${perps.funding_rate_pct >= 0 ? "+" : ""}${perps.funding_rate_pct.toFixed(4)}%`;
+    document.getElementById("hdr-ls-ratio").innerText = perps.top_trader_ls_ratio || "1.00";
 
     // Confluence Score Cards
     renderScores(data.intraday_score, data.swing_score, data.score_details);
@@ -251,11 +302,19 @@ async function loadMarketSnapshot() {
     document.getElementById("radar-cb-regime").innerText = cb.regime.replace(/_/g, " ");
     document.getElementById("radar-taker-ratio").innerText = `${(spot.taker_buy_ratio * 100).toFixed(1)}%`;
     document.getElementById("radar-mempool").innerText = `${onchain.mempool_fastest_fee} sat/vB`;
-    document.getElementById("radar-fng").innerText = `${onchain.fear_greed_val} / 100`;
-    document.getElementById("radar-fng-label").innerText = onchain.fear_greed_label;
+    document.getElementById("radar-stable-flow").innerText = `${onchain.stablecoin_delta_7d_pct >= 0 ? "+" : ""}${onchain.stablecoin_delta_7d_pct.toFixed(2)}%`;
+    document.getElementById("radar-stable-mcap").innerText = `$${(onchain.stablecoin_mcap_usd / 1e9).toFixed(1)}B Total`;
 
     // Multi-Timeframe Table
     renderTimeframeTable(data.multi_tf);
+
+    // Key Structural Levels
+    if (levels) {
+      document.getElementById("lvl-pdh").innerText = `$${levels.pdh.toLocaleString()}`;
+      document.getElementById("lvl-pdl").innerText = `$${levels.pdl.toLocaleString()}`;
+      document.getElementById("lvl-pwh").innerText = `$${levels.pwh.toLocaleString()}`;
+      document.getElementById("lvl-pwl").innerText = `$${levels.pwl.toLocaleString()}`;
+    }
 
     // Orderbook Walls
     renderOrderbook(ob);
@@ -269,7 +328,6 @@ async function loadMarketSnapshot() {
 }
 
 function renderScores(intra, swing, details) {
-  // Intraday
   const intraNum = document.getElementById("intraday-score-val");
   intraNum.innerText = `${intra >= 0 ? "+" : ""}${intra.toFixed(1)}`;
   const intraBias = document.getElementById("intraday-bias-val");
@@ -280,7 +338,6 @@ function renderScores(intra, swing, details) {
   intraBar.style.width = `${intraPct}%`;
   intraBar.style.background = details.intraday.bias === "BULLISH" ? "var(--color-bullish)" : (details.intraday.bias === "BEARISH" ? "var(--color-bearish)" : "var(--color-neutral)");
 
-  // Swing
   const swingNum = document.getElementById("swing-score-val");
   swingNum.innerText = `${swing >= 0 ? "+" : ""}${swing.toFixed(1)}`;
   const swingBias = document.getElementById("swing-bias-val");
@@ -312,7 +369,7 @@ function renderTimeframeTable(tfData) {
         <td><strong>${tf.toUpperCase()}</strong></td>
         <td style="${trendClass}; font-weight: 600;">${d.trend?.replace(/_/g, " ") || "N/A"}</td>
         <td style="${rsiClass}">${d.rsi?.toFixed(1) || "-"}</td>
-        <td>${d.macd?.hist > 0 ? "+" : ""}${d.macd?.hist?.toFixed(2) || "0.00"}</td>
+        <td>$${d.vwap?.toLocaleString() || "-"}</td>
         <td>$${d.atr?.toLocaleString() || "0"}</td>
         <td>${squeezePill}</td>
       </tr>
@@ -365,20 +422,16 @@ function renderNews(news) {
   `).join("");
 }
 
-// Load Signals & Active Trades
 async function loadSignalsAndTrades() {
   try {
-    // Trades
     const resTrades = await fetch("/api/trades");
     const tradesData = await resTrades.json();
     renderActiveTrades(tradesData.open);
     renderClosedTrades(tradesData.closed);
 
-    // Update tab badge
     const badge = document.getElementById("active-trades-badge");
     if (badge) badge.innerText = tradesData.open.length;
 
-    // Signals
     const resSignals = await fetch("/api/signals");
     const signals = await resSignals.json();
     renderSignalsGrid(signals);
@@ -466,44 +519,37 @@ function renderSignalsGrid(signals) {
     return;
   }
 
-  container.innerHTML = signals.map((s) => {
-    const risk = Math.abs(s.entry_price - s.stop_loss);
-    const reward = Math.abs(s.tp1 - s.entry_price);
-    const rr = risk > 0 ? (reward / risk).toFixed(2) : "0.00";
-
-    return `
-      <div class="signal-card">
-        <div class="signal-header">
-          <span class="signal-badge ${s.action === 'BUY' ? 'badge-bullish' : (s.action === 'SELL' ? 'badge-bearish' : '')}">
-            ${s.action} ${s.horizon}
-          </span>
-          <span style="font-size: 0.75rem; color: var(--text-sub); font-family: var(--font-mono);">${s.model_name} (${(s.confidence * 100).toFixed(0)}%)</span>
-        </div>
-
-        <div class="signal-levels">
-          <div><span class="level-label">Entry</span>$${s.entry_price.toLocaleString()}</div>
-          <div style="color: var(--color-bearish);"><span class="level-label">Stop</span>$${s.stop_loss.toLocaleString()}</div>
-          <div style="color: var(--color-bullish);"><span class="level-label">TP 1</span>$${s.tp1.toLocaleString()}</div>
-          <div style="color: var(--color-bullish);"><span class="level-label">TP 2</span>$${s.tp2.toLocaleString()}</div>
-        </div>
-
-        <p class="signal-thesis"><strong>Thesis:</strong> ${s.thesis}</p>
-        <p class="signal-thesis" style="color: var(--text-sub);"><strong>Invalidation:</strong> ${s.invalidation}</p>
-
-        <div class="signal-actions">
-          <button class="btn btn-outline btn-sm" onclick="quickOpenTrade(${s.id}, 'PAPER', '${s.horizon}', ${s.entry_price}, ${s.stop_loss}, ${s.tp1}, ${s.tp2}, '${s.model_name}')">
-            🧪 Test as Paper Trade
-          </button>
-          <button class="btn btn-accent btn-sm" onclick="quickOpenTrade(${s.id}, 'LIVE_SPOT', '${s.horizon}', ${s.entry_price}, ${s.stop_loss}, ${s.tp1}, ${s.tp2}, '${s.model_name}')">
-            🚀 Live Spot Trade
-          </button>
-        </div>
+  container.innerHTML = signals.map((s) => `
+    <div class="signal-card">
+      <div class="signal-header">
+        <span class="signal-badge ${s.action === 'BUY' ? 'badge-bullish' : (s.action === 'SELL' ? 'badge-bearish' : '')}">
+          ${s.action} ${s.horizon}
+        </span>
+        <span style="font-size: 0.75rem; color: var(--text-sub); font-family: var(--font-mono);">${s.model_name} (${(s.confidence * 100).toFixed(0)}%)</span>
       </div>
-    `;
-  }).join("");
+
+      <div class="signal-levels">
+        <div><span class="level-label">Entry</span>$${s.entry_price.toLocaleString()}</div>
+        <div style="color: var(--color-bearish);"><span class="level-label">Stop</span>$${s.stop_loss.toLocaleString()}</div>
+        <div style="color: var(--color-bullish);"><span class="level-label">TP 1</span>$${s.tp1.toLocaleString()}</div>
+        <div style="color: var(--color-bullish);"><span class="level-label">TP 2</span>$${s.tp2.toLocaleString()}</div>
+      </div>
+
+      <p class="signal-thesis"><strong>Thesis:</strong> ${s.thesis}</p>
+      <p class="signal-thesis" style="color: var(--text-sub);"><strong>Invalidation:</strong> ${s.invalidation}</p>
+
+      <div class="signal-actions">
+        <button class="btn btn-outline btn-sm" onclick="quickOpenTrade(${s.id}, 'PAPER', '${s.horizon}', ${s.entry_price}, ${s.stop_loss}, ${s.tp1}, ${s.tp2}, '${s.model_name}')">
+          🧪 Test as Paper Trade
+        </button>
+        <button class="btn btn-accent btn-sm" onclick="quickOpenTrade(${s.id}, 'LIVE_SPOT', '${s.horizon}', ${s.entry_price}, ${s.stop_loss}, ${s.tp1}, ${s.tp2}, '${s.model_name}')">
+          🚀 Live Spot Trade
+        </button>
+      </div>
+    </div>
+  `).join("");
 }
 
-// 1-Click Trade Launcher from Signal
 async function quickOpenTrade(signalId, tradeType, horizon, entry, sl, tp1, tp2, model) {
   try {
     const res = await fetch("/api/trades/open", {
@@ -531,7 +577,6 @@ async function quickOpenTrade(signalId, tradeType, horizon, entry, sl, tp1, tp2,
   }
 }
 
-// Prompt to close trade
 async function promptCloseTrade(tradeId, currentPrice, modelName) {
   const exitPrice = prompt(`Enter exit price for Trade #${tradeId}:`, currentPrice.toFixed(2));
   if (!exitPrice) return;
@@ -548,7 +593,6 @@ async function promptCloseTrade(tradeId, currentPrice, modelName) {
     });
     const data = await res.json();
     if (data.success) {
-      // Immediately offer to fill post-mortem
       openPostmortemModal(tradeId, data.result.pnl_pct >= 0 ? "WIN" : "LOSS", modelName);
       loadSignalsAndTrades();
     }
@@ -564,7 +608,6 @@ function openPostmortemModal(tradeId, defaultOutcome, modelName) {
   if (pmModal) pmModal.showModal();
 }
 
-// Load Journal & Post-Mortem Tab
 async function loadJournal() {
   try {
     const res = await fetch("/api/journal");
@@ -609,7 +652,6 @@ async function loadJournal() {
   }
 }
 
-// Load Model Leaderboard Tab
 async function loadLeaderboard() {
   try {
     const res = await fetch("/api/journal");
@@ -643,7 +685,6 @@ async function loadLeaderboard() {
   }
 }
 
-// Load Rules & Course Correction Tab
 async function loadRules() {
   try {
     const res = await fetch("/api/rules");
@@ -683,7 +724,6 @@ async function toggleRule(ruleKey, newState) {
   }
 }
 
-// Load Telegram Preview
 async function loadTelegramPreview() {
   try {
     const res = await fetch("/api/telegram-preview");
