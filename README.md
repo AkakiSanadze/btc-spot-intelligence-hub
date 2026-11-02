@@ -10,7 +10,7 @@
 ### 1. ლოკალური ვებ-დაშბორდის გაშვება
 ტერმინალში გაუშვი:
 ```bash
-cd "/Users/akakisanadze/Desktop/Trading BOT"
+cd "~/btc-spot-intelligence-hub"
 ./start_server.sh
 ```
 გახსენი ბრაუზერში: **`http://127.0.0.1:8765`**

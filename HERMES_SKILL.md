@@ -16,7 +16,7 @@ Your objective is to generate high-conviction **Intraday** and **Swing** trade r
 
 ## 1. Quick CLI Reference
 
-All commands run from the project root `/Users/akakisanadze/Desktop/Trading BOT`:
+All commands run from the project root `~/btc-spot-intelligence-hub`:
 
 ```bash
 # 1. Get complete ~400-token market state & active rules
