@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BTC Spot Intelligence Hub | Hermes Agent Terminal</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body class="dark-theme">
+  <!-- Top Navigation Header -->
+  <header class="app-header">
+    <div class="brand">
+      <div class="logo-icon">₿</div>
+      <div class="brand-text">
+        <h1>BTC Spot Intelligence Hub</h1>
+        <span class="subtext">Hermes Autonomous Agent & Quantitative Command</span>
+      </div>
+    </div>
+
+    <!-- Live Status Pill & Quick Stats -->
+    <div class="header-stats">
+      <div class="stat-pill" id="live-btc-pill">
+        <span class="label">BTC/USDT</span>
+        <span class="value" id="hdr-price">$---,---.--</span>
+        <span class="badge" id="hdr-change">--%</span>
+      </div>
+      <div class="stat-pill" id="live-cb-pill">
+        <span class="label">Coinbase Prem</span>
+        <span class="value" id="hdr-cb-prem">0.00%</span>
+        <span class="badge" id="hdr-cb-regime">NEUTRAL</span>
+      </div>
+      <div class="stat-pill">
+        <span class="label">Perp Funding</span>
+        <span class="value" id="hdr-funding">0.00%</span>
+      </div>
+      <button id="btn-refresh-all" class="btn btn-outline" title="Refresh Live Market Data">
+        <span class="icon">↻</span> Refresh
+      </button>
+    </div>
+  </header>
+
+  <!-- Navigation Tabs -->
+  <nav class="nav-tabs" role="tablist" aria-label="Terminal Sections">
+    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="tab-radar">
+      <span class="tab-icon">📡</span> 360° Market Radar
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-signals">
+      <span class="tab-icon">⚡</span> Signals & Live Testing
+      <span class="tab-badge" id="active-trades-badge">0</span>
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-journal">
+      <span class="tab-icon">📓</span> Trading Journal & Post-Mortem
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-leaderboard">
+      <span class="tab-icon">🏆</span> Model Leaderboard
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-course">
+      <span class="tab-icon">🎯</span> Strategy & Learned Rules
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-telegram">
+      <span class="tab-icon">✈️</span> Telegram Dispatch
+    </button>
+  </nav>
+
+  <!-- Main Workspace -->
+  <main class="main-content">
+
+    <!-- TAB 1: 360° MARKET RADAR -->
+    <section id="tab-radar" class="tab-pane active" role="tabpanel">
+      <!-- Top Row: Confluence Scores and Institutional Flow -->
+      <div class="grid-2col">
+        <!-- Confluence Score Cards -->
+        <div class="card score-card">
+          <div class="card-header">
+            <h3>⚡ Quantitative Confluence Engine</h3>
+            <span class="tag">Live Quant Scorer</span>
+          </div>
+          <div class="scores-container">
+            <div class="score-box" id="intraday-score-box">
+              <span class="score-title">Intraday (15m + 1h)</span>
+              <div class="score-number" id="intraday-score-val">0.0</div>
+              <span class="score-bias" id="intraday-bias-val">NEUTRAL</span>
+              <div class="score-bar-track">
+                <div class="score-bar-fill" id="intraday-bar"></div>
+              </div>
+            </div>
+            <div class="score-box" id="swing-score-box">
+              <span class="score-title">Swing (4h + 1D + 1W)</span>
+              <div class="score-number" id="swing-score-val">0.0</div>
+              <span class="score-bias" id="swing-bias-val">NEUTRAL</span>
+              <div class="score-bar-track">
+                <div class="score-bar-fill" id="swing-bar"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Institutional Flow & On-Chain -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🏛 Institutional Flow & Network State</h3>
+            <span class="tag">Coinbase & On-Chain</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">Coinbase Spot Premium</span>
+              <span class="metric-value highlight" id="radar-cb-prem">0.00%</span>
+              <span class="metric-sub" id="radar-cb-regime">Neutral</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Taker CVD Buy Ratio</span>
+              <span class="metric-value" id="radar-taker-ratio">50.0%</span>
+              <span class="metric-sub">Aggressive Spot Buys</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Mempool Fastest Fee</span>
+              <span class="metric-value" id="radar-mempool">0 sat/vB</span>
+              <span class="metric-sub">Network Congestion</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Crypto Fear & Greed</span>
+              <span class="metric-value" id="radar-fng">50 / 100</span>
+              <span class="metric-sub" id="radar-fng-label">Neutral</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Middle Row: Multi-Timeframe Matrix & Orderbook Walls -->
+      <div class="grid-2col" style="margin-top: 1rem;">
+        <!-- Multi-Timeframe Matrix -->
+        <div class="card">
+          <div class="card-header">
+            <h3>📊 Multi-Timeframe Technical Matrix</h3>
+            <span class="tag">Trend & Momentum</span>
+          </div>
+          <div class="table-container">
+            <table class="data-table" id="tf-table">
+              <thead>
+                <tr>
+                  <th>Timeframe</th>
+                  <th>Trend Bias</th>
+                  <th>RSI (14)</th>
+                  <th>MACD Hist</th>
+                  <th>ATR (14)</th>
+                  <th>Bollinger</th>
+                </tr>
+              </thead>
+              <tbody id="tf-table-body">
+                <tr><td colspan="6" class="loading-td">Analyzing candles...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Orderbook Depth & Liquidity Walls -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🧱 Orderbook Liquidity & Walls (±5%)</h3>
+            <span class="tag" id="ob-imbalance-tag">Imbalance: 0.00</span>
+          </div>
+          <div class="orderbook-visual">
+            <div class="wall-box wall-bid">
+              <span class="wall-title">🟢 Major Support Wall</span>
+              <div class="wall-price" id="ob-bid-price">$0</div>
+              <div class="wall-meta" id="ob-bid-meta">0.0 BTC (0.00%)</div>
+            </div>
+            <div class="wall-box wall-ask">
+              <span class="wall-title">🔴 Major Resistance Wall</span>
+              <div class="wall-price" id="ob-ask-price">$0</div>
+              <div class="wall-meta" id="ob-ask-meta">0.0 BTC (0.00%)</div>
+            </div>
+          </div>
+          <div class="top-walls-list" id="top-walls-container">
+            <!-- Populated via JS -->
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Row: News & Catalysts -->
+      <div class="card" style="margin-top: 1rem;">
+        <div class="card-header">
+          <h3>📰 News, ETF Inflows & Catalysts Radar</h3>
+          <span class="tag">Live Feed</span>
+        </div>
+        <div class="news-list" id="radar-news-list">
+          <p class="empty-state">Loading headlines...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SIGNALS & LIVE TESTING LAB -->
+    <section id="tab-signals" class="tab-pane" role="tabpanel">
+      <!-- Action Bar -->
+      <div class="action-bar">
+        <div>
+          <h2>Signals & Real-Time Paper Testing</h2>
+          <p class="subtext">Compare AI model signals, execute paper or live spot trades, and monitor live PnL, MAE and MFE.</p>
+        </div>
+        <div class="btn-group">
+          <button id="btn-eval-trades" class="btn btn-primary">
+            ⚡ Evaluate Active Positions
+          </button>
+          <button id="btn-open-signal-dialog" class="btn btn-outline">
+            + New Signal
+          </button>
+          <button id="btn-open-trade-dialog" class="btn btn-accent">
+            🚀 Open Trade Manually
+          </button>
+        </div>
+      </div>
+
+      <!-- Active Trades Section -->
+      <div class="card" style="margin-top: 1rem;">
+        <div class="card-header">
+          <h3>🟢 Active Positions (Live PnL & Volatility Trajectory)</h3>
+          <span class="tag">Real-Time Tracker</span>
+        </div>
+        <div class="table-container">
+          <table class="data-table" id="active-trades-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Type</th>
+                <th>Horizon</th>
+                <th>Model</th>
+                <th>Entry Price</th>
+                <th>Current Price</th>
+                <th>Stop-Loss</th>
+                <th>Target 1</th>
+                <th>Live PnL</th>
+                <th>Peak (MFE)</th>
+                <th>Max Dip (MAE)</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="active-trades-body">
+              <tr><td colspan="12" class="empty-td">No open positions. Ready to test new signals.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Model Generated Signals Section -->
+      <div class="card" style="margin-top: 1rem;">
+        <div class="card-header">
+          <h3>🎯 Generated Trade Signals (Intraday & Swing)</h3>
+          <span class="tag">Signal Bank</span>
+        </div>
+        <div class="signals-grid" id="signals-grid-container">
+          <p class="empty-state">Loading signals...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: TRADING JOURNAL & POST-MORTEM -->
+    <section id="tab-journal" class="tab-pane" role="tabpanel">
+      <div class="action-bar">
+        <div>
+          <h2>Trading Journal & Post-Mortem Reviews</h2>
+          <p class="subtext">Every closed trade is reviewed: what worked, what failed, and what new rule is added to prevent repeating mistakes.</p>
+        </div>
+      </div>
+
+      <!-- Stats Overview -->
+      <div class="journal-stats-grid">
+        <div class="stat-card">
+          <span class="stat-label">Total Closed Trades</span>
+          <span class="stat-value" id="jnl-total-trades">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Win Rate</span>
+          <span class="stat-value highlight" id="jnl-win-rate">0.0%</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Total Realized PnL</span>
+          <span class="stat-value" id="jnl-pnl">$0.00</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Profit Factor</span>
+          <span class="stat-value" id="jnl-profit-factor">0.00</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Expectancy / Trade</span>
+          <span class="stat-value" id="jnl-expectancy">0.00%</span>
+        </div>
+      </div>
+
+      <!-- Closed Trades History -->
+      <div class="card" style="margin-top: 1.5rem;">
+        <div class="card-header">
+          <h3>📜 Completed Trades History</h3>
+          <span class="tag">Post-Mortem Queue</span>
+        </div>
+        <div class="table-container">
+          <table class="data-table" id="closed-trades-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Type</th>
+                <th>Model</th>
+                <th>Entry</th>
+                <th>Exit</th>
+                <th>PnL ($)</th>
+                <th>PnL (%)</th>
+                <th>MFE</th>
+                <th>MAE</th>
+                <th>Status</th>
+                <th>Post-Mortem</th>
+              </tr>
+            </thead>
+            <tbody id="closed-trades-body">
+              <tr><td colspan="11" class="empty-td">No closed trades yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Post-Mortem Cards -->
+      <div class="card" style="margin-top: 1.5rem;">
+        <div class="card-header">
+          <h3>🔍 Post-Mortem Case Studies & Root Cause Lessons</h3>
+          <span class="tag">Knowledge Base</span>
+        </div>
+        <div class="postmortem-list" id="postmortems-container">
+          <p class="empty-state">No post-mortems logged yet. Close a trade to record its review.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: MODEL LEADERBOARD -->
+    <section id="tab-leaderboard" class="tab-pane" role="tabpanel">
+      <div class="action-bar">
+        <div>
+          <h2>Model Performance Leaderboard</h2>
+          <p class="subtext">Compare Gemini Flash, Claude, GPT, and custom models to determine which engine produces the most profitable BTC signals.</p>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 1rem;">
+        <div class="table-container">
+          <table class="data-table" id="leaderboard-table">
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Model Name</th>
+                <th>Signals</th>
+                <th>Trades</th>
+                <th>Wins</th>
+                <th>Losses</th>
+                <th>Win Rate</th>
+                <th>Total PnL ($)</th>
+              </tr>
+            </thead>
+            <tbody id="leaderboard-body">
+              <tr><td colspan="8" class="empty-td">Loading model rankings...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: STRATEGY COURSE & LEARNED RULES -->
+    <section id="tab-course" class="tab-pane" role="tabpanel">
+      <div class="action-bar">
+        <div>
+          <h2>Strategy Course & Active Learned Rules</h2>
+          <p class="subtext">Course corrections generated by Hermes after post-mortems. Rules here are injected directly into Hermes's prompt brief.</p>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 1rem;">
+        <div class="card-header">
+          <h3>🛡 Active Strategy Rules & Mistake Guards</h3>
+          <span class="tag">Dynamic Guardrails</span>
+        </div>
+        <div class="rules-list" id="rules-container">
+          <p class="empty-state">Loading rules...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: TELEGRAM DISPATCH -->
+    <section id="tab-telegram" class="tab-pane" role="tabpanel">
+      <div class="action-bar">
+        <div>
+          <h2>Telegram Channel & Direct Dispatch</h2>
+          <p class="subtext">Clean Markdown report formatted for Telegram. Copy or send to your private bot channel.</p>
+        </div>
+        <button id="btn-copy-telegram" class="btn btn-primary">
+          📋 Copy Message to Clipboard
+        </button>
+      </div>
+
+      <div class="card" style="margin-top: 1rem;">
+        <div class="card-header">
+          <h3>📱 Telegram Message Live Preview</h3>
+          <span class="tag">Markdown Format</span>
+        </div>
+        <pre class="telegram-preview-box" id="telegram-preview-text">Loading preview...</pre>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ================= NATIVE DIALOG MODALS ================= -->
+
+  <!-- Modal 1: New Signal Dialog -->
+  <dialog id="modal-signal" aria-labelledby="signal-modal-title">
+    <div class="dialog-content">
+      <div class="dialog-header">
+        <h2 id="signal-modal-title">⚡ Add New Trade Signal</h2>
+        <form method="dialog"><button class="close-btn" aria-label="Close dialog">✕</button></form>
+      </div>
+      <form id="form-signal" class="dialog-form">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="sig-horizon">Horizon</label>
+            <select id="sig-horizon" required>
+              <option value="INTRADAY">Intraday (15m / 1h)</option>
+              <option value="SWING" selected>Swing (4h / 1D)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="sig-action">Action</label>
+            <select id="sig-action" required>
+              <option value="BUY">BUY (Spot Long)</option>
+              <option value="SELL">SELL (Spot Exit / Trim)</option>
+              <option value="WAIT">WAIT (Hold Cash)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="sig-entry">Entry Price ($)</label>
+            <input type="number" id="sig-entry" step="0.01" required>
+          </div>
+          <div class="form-group">
+            <label for="sig-sl">Stop Loss ($)</label>
+            <input type="number" id="sig-sl" step="0.01" required>
+          </div>
+          <div class="form-group">
+            <label for="sig-tp1">Target 1 ($)</label>
+            <input type="number" id="sig-tp1" step="0.01" required>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="sig-tp2">Target 2 ($)</label>
+            <input type="number" id="sig-tp2" step="0.01" required>
+          </div>
+          <div class="form-group">
+            <label for="sig-confidence">Confidence (0.1 - 1.0)</label>
+            <input type="number" id="sig-confidence" min="0.1" max="1.0" step="0.05" value="0.85" required>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="sig-model">Model Name</label>
+          <input type="text" id="sig-model" value="Gemini 3.8 Flash" required>
+        </div>
+
+        <div class="form-group">
+          <label for="sig-thesis">Thesis & Confluence Drivers</label>
+          <textarea id="sig-thesis" rows="2" placeholder="e.g. Coinbase premium turned positive, 15m squeeze fired upward..." required></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="sig-invalidation">Invalidation Condition</label>
+          <input type="text" id="sig-invalidation" placeholder="e.g. 15m candle close below $77,500" required>
+        </div>
+
+        <div class="dialog-actions">
+          <form method="dialog"><button class="btn btn-outline" autofocus>Cancel</button></form>
+          <button type="submit" class="btn btn-primary">Save Signal</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Modal 2: Open Trade Dialog -->
+  <dialog id="modal-trade" aria-labelledby="trade-modal-title">
+    <div class="dialog-content">
+      <div class="dialog-header">
+        <h2 id="trade-modal-title">🚀 Open Trade Position</h2>
+        <form method="dialog"><button class="close-btn" aria-label="Close dialog">✕</button></form>
+      </div>
+      <form id="form-trade" class="dialog-form">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="trd-type">Trade Execution Type</label>
+            <select id="trd-type" required>
+              <option value="PAPER" selected>PAPER (Real-Time Live Price Testing)</option>
+              <option value="LIVE_SPOT">LIVE_SPOT (Actual Spot Purchase)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="trd-horizon">Horizon</label>
+            <select id="trd-horizon" required>
+              <option value="INTRADAY">Intraday</option>
+              <option value="SWING" selected>Swing</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="trd-entry">Entry Price ($)</label>
+            <input type="number" id="trd-entry" step="0.01" required>
+          </div>
+          <div class="form-group">
+            <label for="trd-size">Position Size (USD)</label>
+            <input type="number" id="trd-size" value="1000" step="10" required>
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="trd-sl">Stop Loss ($)</label>
+            <input type="number" id="trd-sl" step="0.01" required>
+          </div>
+          <div class="form-group">
+            <label for="trd-tp1">Target 1 ($)</label>
+            <input type="number" id="trd-tp1" step="0.01" required>
+          </div>
+          <div class="form-group">
+            <label for="trd-tp2">Target 2 ($)</label>
+            <input type="number" id="trd-tp2" step="0.01" required>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="trd-model">Assigned Model / Originator</label>
+          <input type="text" id="trd-model" value="Gemini 3.8 Flash" required>
+        </div>
+
+        <div class="dialog-actions">
+          <form method="dialog"><button class="btn btn-outline" autofocus>Cancel</button></form>
+          <button type="submit" class="btn btn-accent">Open Position</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Modal 3: Post-Mortem Review Dialog -->
+  <dialog id="modal-postmortem" aria-labelledby="pm-modal-title">
+    <div class="dialog-content">
+      <div class="dialog-header">
+        <h2 id="pm-modal-title">📝 Trade Post-Mortem & Course Correction</h2>
+        <form method="dialog"><button class="close-btn" aria-label="Close dialog">✕</button></form>
+      </div>
+      <form id="form-postmortem" class="dialog-form">
+        <input type="hidden" id="pm-trade-id">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pm-outcome">Outcome</label>
+            <select id="pm-outcome" required>
+              <option value="WIN">WIN (Profit Target Achieved)</option>
+              <option value="LOSS">LOSS (Stop-Loss Hit)</option>
+              <option value="BREAKEVEN">BREAKEVEN</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="pm-cause">Root Cause Category</label>
+            <select id="pm-cause" required>
+              <option value="PERFECT_CONFLUENCE">PERFECT_CONFLUENCE (System Worked)</option>
+              <option value="PREMATURE_ENTRY">PREMATURE_ENTRY (Entered before candle close / confirmation)</option>
+              <option value="BAD_SL">BAD_SL (Stop placed too tight or in front of wall)</option>
+              <option value="MISSED_FUNDING_SPIKE">MISSED_FUNDING_SPIKE (Ignored high funding flush)</option>
+              <option value="IGNORED_ORDERBOOK_WALL">IGNORED_ORDERBOOK_WALL (Bought into heavy ask wall)</option>
+              <option value="FOMO_NEWS">FOMO_NEWS (Reacted emotionally to news)</option>
+              <option value="CHOPPY_REGIME">CHOPPY_REGIME (Traded trend in sideways range)</option>
+              <option value="OTHER">OTHER</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="pm-worked">What Worked Well?</label>
+          <textarea id="pm-worked" rows="2" placeholder="e.g. Direction was correct, initial target reached..." required></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="pm-failed">What Failed or was Mistimed?</label>
+          <textarea id="pm-failed" rows="2" placeholder="e.g. Didn't wait for pullback to 15m EMA 20, suffered -1.8% drawdown..." required></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="pm-lesson">Core Lesson Learned</label>
+          <input type="text" id="pm-lesson" placeholder="e.g. Always wait for 15m candle close before entering a breakout" required>
+        </div>
+
+        <div class="form-group">
+          <label for="pm-rule">🎯 New Strategy Rule to Prevent this in Future (Course Correction)</label>
+          <input type="text" id="pm-rule" placeholder="e.g. Require 15m RSI < 65 and orderbook imbalance > +0.10 for breakout entry" required>
+        </div>
+
+        <div class="dialog-actions">
+          <form method="dialog"><button class="btn btn-outline" autofocus>Cancel</button></form>
+          <button type="submit" class="btn btn-primary">Save Post-Mortem & Update Strategy</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
